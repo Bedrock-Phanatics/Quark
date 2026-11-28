@@ -114,7 +114,14 @@ final class WorldCommand extends VanillaCommand{
 
 	private function load(CommandSender $sender, string $name) : void{
 		$this->guard($sender, function() use ($sender, $name) : void{
-			$sender->sendMessage($sender->getServer()->getWorldManager()->loadWorld($name, true) ? "Loaded world \"$name\"" : TextFormat::RED . "World \"$name\" could not be loaded");
+			$load = $sender->getServer()->getWorldManager()->loadWorldAsync($name, true);
+			if($load->isPending()){
+				$sender->sendMessage("Loading world \"$name\"...");
+			}
+			$load->observe(
+				fn(bool $loaded) => $this->reply($sender, $loaded ? "Loaded world \"$name\"" : TextFormat::RED . "World \"$name\" could not be loaded"),
+				fn(\Throwable $e) => $this->reply($sender, TextFormat::RED . $e->getMessage())
+			);
 		});
 	}
 

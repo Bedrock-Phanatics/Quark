@@ -34,21 +34,27 @@ use quark\Server;
 use quark\world\format\Chunk;
 use quark\world\format\io\exception\CorruptedWorldException;
 use quark\world\format\io\exception\UnsupportedWorldFormatException;
+use quark\world\format\io\exception\WorldFormatNeedsMigrationException;
 use quark\world\format\io\exception\WorldInUseException;
 use quark\world\format\io\FormatConverter;
 use quark\world\format\io\WorldMigration;
 use quark\world\format\io\WorldProviderManager;
+use quark\world\format\io\WorldProviderManagerEntry;
 use quark\world\format\io\WritableWorldProvider;
 use quark\world\generator\GeneratorManager;
 use quark\world\generator\InvalidGeneratorOptionsException;
 use Symfony\Component\Filesystem\Path;
 use Vow\Deferred;
 use Vow\Promise;
+use function array_key_first;
 use function array_keys;
 use function array_map;
 use function array_shift;
 use function assert;
+use function basename;
+use function clearstatcache;
 use function count;
+use function dirname;
 use function explode;
 use function file_exists;
 use function floor;
@@ -59,11 +65,13 @@ use function is_link;
 use function iterator_to_array;
 use function microtime;
 use function preg_match;
+use function realpath;
 use function round;
 use function scandir;
 use function sort;
 use function sprintf;
 use function str_ends_with;
+use function str_replace;
 use function str_starts_with;
 use function strlen;
 use function strpbrk;
@@ -87,10 +95,12 @@ class WorldManager{
 	 */
 	private array $worldsByName = [];
 	/**
-	 * Folder names reserved by each running copy or delete. They cannot be loaded or generated until it finishes.
+	 * Folder names reserved by running world file operations. They cannot be loaded or generated until it finishes.
 	 * @phpstan-var array<int, list<string>>
 	 */
 	private array $busyNames = [];
+	/** @phpstan-var array<int|string, Promise<bool>> */
+	private array $pendingLoads = [];
 	private int $nextBusyId = 0;
 	private ?World $defaultWorld = null;
 
@@ -203,7 +213,8 @@ class WorldManager{
 		$sourcePath = $this->checkUnloadedWorld($source);
 		if(
 			!$this->isValidWorldName($target) || $this->isNameInUse($target, true) ||
-			str_starts_with(strtolower($target) . "/", strtolower($source) . "/") || file_exists($targetPath = $this->getWorldPath($target))
+			str_starts_with(strtolower($target) . "/", strtolower($source) . "/") ||
+			file_exists($targetPath = $this->getWorldPath($target)) || WorldMigration::hasInterruptedOriginal($targetPath)
 		){
 			throw new \InvalidArgumentException("Cannot copy world \"$source\" to \"$target\": the target is invalid, in use or already exists");
 		}
@@ -286,11 +297,16 @@ class WorldManager{
 			throw new \InvalidArgumentException("Worlds can only be converted to " . WorldMigration::LEVELDB . " or " . WorldMigration::ZIGRITEDB);
 		}
 		$path = $this->checkUnloadedWorld($name);
+		$promise = $this->submitConversion($name, $path, $format);
+		$this->logConversionStart($name, $format);
+		return $promise;
+	}
+
+	/** @phpstan-return Promise<array<string, int|string>> */
+	private function submitConversion(string $name, string $path, string $format) : Promise{
 		/** @phpstan-var Deferred<array<string, int|string>> $deferred */
 		$deferred = new Deferred();
-		$promise = $this->runReserved([$name], "convert world \"$name\"", new WorldConvertTask($path, $format, $this->getMigrationBackupPath(), $deferred), $deferred);
-		$this->server->getLogger()->notice("Converting world \"$name\" to $format, it stays unavailable until this finishes");
-		return $promise;
+		return $this->runReserved([$name], "convert world \"$name\"", new WorldConvertTask($path, $format, $this->getMigrationBackupPath(), $deferred), $deferred);
 	}
 
 	/**
@@ -307,48 +323,18 @@ class WorldManager{
 	}
 
 	/**
-	 * With automatic migration on, converts a LevelDB world to ZigriteDB, or migrates an older ZigriteDB world, before
-	 * it loads. This blocks, so it's only for startup. A failed conversion leaves the world as it was, so it still loads.
-	 */
-	public function migrateOnStartup(string $name) : void{
-		if(
-			$this->migrationMode !== WorldMigration::MODE_AUTOMATIC ||
-			!$this->isValidWorldName($name) || $this->isNameInUse($name, true) ||
-			($format = WorldMigration::detectFormat($path = $this->getWorldPath($name))) === null
-		){
-			return;
-		}
-		$logger = $this->server->getLogger();
-		try{
-			WorldMigration::checkSupported();
-			if($format === WorldMigration::ZIGRITEDB && !WorldMigration::needsFormatMigration($path)){
-				return;
-			}
-			$logger->notice("Converting world \"$name\" to " . WorldMigration::ZIGRITEDB . " before loading it, this can take a few minutes for a large world");
-			$start = microtime(true);
-			$result = WorldMigration::convert($path, WorldMigration::ZIGRITEDB, $this->getMigrationBackupPath());
-			$logger->notice(sprintf(
-				"Converted world \"%s\" in %.1f seconds: %d chunk records, %d other records and %d world files were copied and checked. The original is at %s",
-				$name, microtime(true) - $start, $result["chunk_records"], $result["other_records"], $result["files"], $result["backup"]
-			));
-		}catch(\Throwable $e){
-			$logger->error("Could not convert world \"$name\", loading it unchanged: " . $e->getMessage());
-		}
-	}
-
-	/**
 	 * Removes the hidden folders left behind by copies, deletes and conversions that were interrupted, such as by a
 	 * crash, off the main thread, after putting back any world an interrupted conversion moved aside. Returns how many
 	 * folders were found.
 	 *
-	 * @throws \LogicException if a copy or delete is running, since its folder would be removed under it
+	 * @throws \LogicException if a world file operation is running
 	 */
 	public function removeInterruptedWorldFiles() : int{
-		if(count($this->busyNames) > 0){
-			throw new \LogicException("Cannot clean up interrupted world files while a copy or delete is running");
+		if($this->busyNames !== [] || $this->pendingLoads !== []){
+			throw new \LogicException("Cannot clean up interrupted world files while a world file operation is running");
 		}
 		$found = [];
-		$this->findStagingFolders($this->dataPath, 0, $found);
+		$this->findStagingFolders($this->dataPath, "", $found);
 		foreach($found as $path){
 			/** @phpstan-var Deferred<null> $deferred */
 			$deferred = new Deferred();
@@ -365,7 +351,7 @@ class WorldManager{
 	 * @phpstan-param list<string> $found
 	 * @phpstan-param-out list<string> $found
 	 */
-	private function findStagingFolders(string $dir, int $depth, array &$found) : void{
+	private function findStagingFolders(string $dir, string $prefix, array &$found) : void{
 		//a world whose conversion was cut short must be back in place before it's mistaken for a missing world
 		foreach(WorldMigration::recover($dir, $this->getMigrationBackupPath()) as $message){
 			$this->server->getLogger()->warning($message);
@@ -377,33 +363,53 @@ class WorldManager{
 			}
 			if(preg_match('/^\..+\.(?:copying|deleting)-[0-9a-f]{8}$/D', $entry) === 1 || preg_match(WorldMigration::STAGING_PATTERN, $entry) === 1){
 				$found[] = $path;
-			}elseif($depth < 8 && $entry[0] !== "." && count($this->providerManager->getMatchingProviders($path . "/")) === 0){
+			}elseif($this->isValidWorldName($prefix . $entry) && count($this->providerManager->getMatchingProviders($path . "/")) === 0){
 				//staging folders sit next to their world, so only folders that are not worlds themselves can hold more
-				$this->findStagingFolders($path, $depth + 1, $found);
+				$this->findStagingFolders($path, $prefix . $entry . "/", $found);
 			}
 		}
 	}
 
 	private function checkUnloadedWorld(string $name) : string{
-		if(!$this->isValidWorldName($name) || !$this->isWorldGenerated($name)){
+		if(!$this->isValidWorldName($name)){
 			throw new \InvalidArgumentException("World \"$name\" does not exist");
 		}
 		if($this->isNameInUse($name, true)){
-			throw new \InvalidArgumentException("World \"$name\" or a world inside it must be unloaded first, and nothing else may be copying or deleting it");
+			throw new \InvalidArgumentException("World \"$name\" overlaps a loaded or busy world");
+		}
+		if(!$this->isWorldGenerated($name)){
+			throw new \InvalidArgumentException("World \"$name\" does not exist");
 		}
 		return $this->getWorldPath($name);
 	}
 
-	/**
-	 * Whether the name, a folder inside it or a folder containing it is reserved by a copy or delete, or optionally
-	 * loaded. Names are compared without case since some filesystems ignore it.
-	 */
+	/** Resolve existing ancestors as copy and generation targets may not exist yet. */
+	private function resolvedPath(string $path) : string{
+		$resolved = realpath($path);
+		if($resolved !== false){
+			return strtolower(str_replace("\\", "/", $resolved));
+		}
+		$parent = dirname($path);
+		return $parent === $path ? $path : $this->resolvedPath($parent) . "/" . strtolower(basename($path));
+	}
+
 	private function isNameInUse(string $name, bool $checkLoaded) : bool{
-		$name = strtolower($name);
-		$overlaps = static function(string $other) use ($name) : bool{
-			$other = strtolower($other);
-			return $other === $name || str_starts_with($other, $name . "/") || str_starts_with($name, $other . "/");
+		$key = strtolower($name) . "/";
+		$resolved = null;
+		$overlaps = function(string $other) use ($name, $key, &$resolved) : bool{
+			$otherKey = strtolower($other) . "/";
+			if(str_starts_with($otherKey, $key) || str_starts_with($key, $otherKey)){
+				return true;
+			}
+			$resolved ??= $this->resolvedPath($this->getWorldPath($name)) . "/";
+			$otherPath = $this->resolvedPath($this->getWorldPath($other)) . "/";
+			return str_starts_with($otherPath, $resolved) || str_starts_with($resolved, $otherPath);
 		};
+		foreach($this->pendingLoads as $pendingName => $_){
+			if($overlaps((string) $pendingName)){
+				return true;
+			}
+		}
 		foreach($this->busyNames as $names){
 			foreach($names as $other){
 				if($overlaps($other)){
@@ -509,25 +515,152 @@ class WorldManager{
 	}
 
 	/**
-	 * Loads a world from the data directory
+	 * Loads a world from the data directory. Returns false while a runtime migration is pending.
 	 *
-	 * @param bool $autoUpgrade Converts worlds to the default format if the world's format is not writable / deprecated
+	 * @param bool $autoUpgrade Upgrades legacy read-only worlds independently of the migration setting.
 	 *
 	 * @throws WorldException
 	 */
 	public function loadWorld(string $name, bool $autoUpgrade = false) : bool{
+		$load = $this->requestWorldLoad($name, $autoUpgrade);
+		return $load instanceof Promise ? !$load->isPending() && $load->value() : $load;
+	}
+
+	/**
+	 * Concurrent requests for the same folder share the conversion and load.
+	 *
+	 * @phpstan-return Promise<bool>
+	 */
+	public function loadWorldAsync(string $name, bool $autoUpgrade = false) : Promise{
+		try{
+			$load = $this->requestWorldLoad($name, $autoUpgrade);
+			return $load instanceof Promise ? $load : Promise::resolved($load);
+		}catch(\Throwable $e){
+			return Promise::rejected($e);
+		}
+	}
+
+	/** @phpstan-return bool|Promise<bool> */
+	private function requestWorldLoad(string $name, bool $autoUpgrade) : bool|Promise{
 		if(!$this->isValidWorldName($name)){
 			throw new \InvalidArgumentException("Invalid world name \"$name\"");
 		}
 		if($this->isWorldLoaded($name)){
 			return true;
-		}elseif($this->isNameInUse($name, false) || !$this->isWorldGenerated($name)){
+		}
+		if(isset($this->pendingLoads[$name])){
+			return $this->pendingLoads[$name];
+		}
+		if(!$this->server->isRunning() || $this->isNameInUse($name, false)){
 			return false;
 		}
 
 		$path = $this->getWorldPath($name);
-
 		$providers = $this->providerManager->getMatchingProviders($path);
+		if($providers === []){
+			return false;
+		}
+		$source = count($providers) === 1 ? (string) array_key_first($providers) : null;
+		$target = $this->getAutomaticMigrationTarget($source);
+		if($target === null){
+			return $this->openWorld($name, $autoUpgrade, $path, $providers);
+		}
+		if($source === $target){
+			try{
+				return $this->openWorld($name, $autoUpgrade, $path, $providers, $target === WorldMigration::ZIGRITEDB);
+			}catch(WorldFormatNeedsMigrationException){
+				// The ZigriteDB open checks the disk version without opening a current world twice.
+			}
+		}
+		if($this->isNameInUse($name, true)){
+			return false;
+		}
+
+		if($this->server->getTick() === 0){
+			return $this->convertBeforeStartupLoad($name, $path, $target, $autoUpgrade);
+		}
+
+		$load = $this->submitConversion($name, $path, $target)->then(
+			function(array $result) use ($name, $path, $target, $autoUpgrade) : bool{
+				clearstatcache(true);
+				$this->logConversionComplete($name, $target, (string) $result["backup"]);
+				return $this->openConvertedWorld($name, $path, $autoUpgrade);
+			}
+		)->finally(function() use ($name) : void{
+			unset($this->pendingLoads[$name]);
+		});
+		$load->observe(null, fn(\Throwable $e) => $this->server->getLogger()->error($e->getMessage()));
+		if($load->isPending()){
+			$this->pendingLoads[$name] = $load;
+		}
+		$this->logConversionStart($name, $target);
+		return $load;
+	}
+
+	/** @deprecated Startup loads now handle migration directly. */
+	public function migrateOnStartup(string $name) : void{
+		if($this->server->getTick() !== 0 || $this->migrationMode !== WorldMigration::MODE_AUTOMATIC || !$this->isValidWorldName($name) || $this->isNameInUse($name, true)){
+			return;
+		}
+		$path = $this->getWorldPath($name);
+		try{
+			$source = WorldMigration::detectFormat($path);
+			$target = $this->getAutomaticMigrationTarget($source);
+			if($target !== null && ($source !== $target || ($target === WorldMigration::ZIGRITEDB && WorldMigration::needsFormatMigration($path)))){
+				$this->convertBeforeStartupLoad($name, $path, $target, null);
+			}
+		}catch(\Throwable $e){
+			$this->server->getLogger()->error("Failed to convert world \"$name\": " . $e->getMessage());
+		}
+	}
+
+	private function convertBeforeStartupLoad(string $name, string $path, string $target, ?bool $autoUpgrade) : bool{
+		$id = $this->nextBusyId++;
+		$this->busyNames[$id] = [$name];
+		try{
+			$this->logConversionStart($name, $target);
+			try{
+				$result = WorldMigration::convert($path, $target, $this->getMigrationBackupPath());
+			}catch(\RuntimeException $e){
+				if(!$this->isWorldGenerated($name)){
+					// Do not let startup generate over a world whose original needs to be restored.
+					throw $e;
+				}
+				$this->server->getLogger()->error("Failed to convert world \"$name\": " . $e->getMessage());
+				return false;
+			}
+			$this->logConversionComplete($name, $target, $result["backup"]);
+			return $autoUpgrade === null || $this->openConvertedWorld($name, $path, $autoUpgrade);
+		}finally{
+			unset($this->busyNames[$id]);
+		}
+	}
+
+	private function openConvertedWorld(string $name, string $path, bool $autoUpgrade) : bool{
+		return $this->server->isRunning() && $this->openWorld($name, $autoUpgrade, $path, $this->providerManager->getMatchingProviders($path));
+	}
+
+	private function logConversionStart(string $name, string $format) : void{
+		$this->server->getLogger()->notice("Converting world \"$name\" to $format");
+	}
+
+	private function logConversionComplete(string $name, string $format, string $backup) : void{
+		$this->server->getLogger()->notice("Converted world \"$name\" to $format. Backup: $backup");
+	}
+
+	private function getAutomaticMigrationTarget(?string $source) : ?string{
+		if($this->migrationMode === WorldMigration::MODE_AUTOMATIC && ($source === WorldMigration::LEVELDB || $source === WorldMigration::ZIGRITEDB)){
+			foreach([WorldMigration::LEVELDB, WorldMigration::ZIGRITEDB] as $format){
+				if($this->providerManager->getDefault() === $this->providerManager->getProviderByName($format)){
+					return $format;
+				}
+			}
+		}
+		return null;
+	}
+
+	/** @param array<string, WorldProviderManagerEntry> $providers */
+	private function openWorld(string $name, bool $autoUpgrade, string $path, array $providers, bool $migrateOlderFormat = false) : bool{
 		if(count($providers) !== 1){
 			$this->server->getLogger()->error($this->server->getLanguage()->translate(KnownTranslationFactory::quark_level_loadError(
 				$name,
@@ -548,6 +681,9 @@ class WorldManager{
 			)));
 			return false;
 		}catch(UnsupportedWorldFormatException $e){
+			if($migrateOlderFormat && $e instanceof WorldFormatNeedsMigrationException){
+				throw $e;
+			}
 			$this->server->getLogger()->error($this->server->getLanguage()->translate(KnownTranslationFactory::quark_level_loadError(
 				$name,
 				KnownTranslationFactory::quark_level_unsupportedFormat($e->getMessage())
@@ -608,7 +744,12 @@ class WorldManager{
 			$this->server->getLogger()->notice($this->server->getLanguage()->translate(KnownTranslationFactory::quark_level_conversion_finish($name, $converter->getBackupPath())));
 		}
 
-		$world = new World($this->server, $name, $provider, $this->server->getAsyncPool());
+		try{
+			$world = new World($this->server, $name, $provider, $this->server->getAsyncPool());
+		}catch(\Throwable $e){
+			$provider->close();
+			throw $e;
+		}
 
 		$this->worlds[$world->getId()] = $world;
 		$this->worldsByName[$name] = $world;
@@ -616,7 +757,7 @@ class WorldManager{
 
 		(new WorldLoadEvent($world))->call();
 
-		return true;
+		return $this->isWorldLoaded($name);
 	}
 
 	/**
@@ -628,10 +769,13 @@ class WorldManager{
 		if(!$this->isValidWorldName($name) || $this->isNameInUse($name, false) || $this->isWorldGenerated($name)){
 			return false;
 		}
+		$path = $this->getWorldPath($name);
+		if(WorldMigration::hasInterruptedOriginal($path)){
+			return false;
+		}
 
 		$providerEntry = $this->providerManager->getDefault();
 
-		$path = $this->getWorldPath($name);
 		$providerEntry->generate($path, $name, $options);
 
 		$world = new World($this->server, $name, $providerEntry->fromPath($path, new \quark\log\SourceLogger($this->server->getLogger(), "World Provider: $name")), $this->server->getAsyncPool());

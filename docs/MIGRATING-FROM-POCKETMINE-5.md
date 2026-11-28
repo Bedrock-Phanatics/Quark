@@ -47,6 +47,12 @@ Quark 6 is based on PocketMine-MP 5.47.0 but introduces breaking changes to name
 
 ## API & Behavior Changes
 
+### Loading worlds
+
+With `world.format-migration = 'automatic'`, Quark converts LevelDB and ZigriteDB worlds to `world.default-format` before loading them. Startup waits for conversion. At runtime, conversion runs on a worker and the world stays unavailable until loading finishes. Quark verifies the conversion, keeps the original in the world backups, and recovers interrupted swaps at the next startup. Worlds in the current target format load directly. Use `manual` for conversion through `/world convert`, or `off` to disable format migration.
+
+Plugins that depend on a runtime load should call `WorldManager::loadWorldAsync($name, $autoUpgrade)` and observe the returned Vow promise. A `true` result means the world is loaded. Handle both a `false` result and a rejected promise. A conversion failure leaves the world unloaded. Existing `loadWorld()` calls still return a boolean. If conversion is needed at runtime, `loadWorld()` queues the load and returns `false` while it is pending. The `$autoUpgrade` argument still controls legacy read-only world upgrades.
+
 ### Forms
 
 Quark provides built-in forms through `quark\form\type` and reusable controls through `quark\form\element`. Send them with `$player->sendForm($form)`. When replacing an external form library, update its imports and adapt builder-style calls and callbacks to these constructors.

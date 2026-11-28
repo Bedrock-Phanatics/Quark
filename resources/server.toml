@@ -95,7 +95,9 @@ generator-settings = ''
 auto-save = true
 autosave-interval = 6000
 default-format = 'leveldb'
-# off, manual, or automatic. Automatic converts LevelDB to ZigriteDB at startup, keeping backups.
+# off disables conversion. manual allows /world convert. automatic also converts LevelDB and ZigriteDB
+# worlds to default-format before loading, synchronously at startup and in the background at runtime.
+# Conversion verifies the result and keeps the original world as a backup.
 format-migration = 'manual'
 
 # Optional per-world view distance caps keyed by world folder name, from 2 to server.view-distance.

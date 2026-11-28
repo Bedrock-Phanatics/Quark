@@ -32,6 +32,7 @@ use Zigrite\Exception as ZigriteException;
 use Zigrite\World as ZigriteWorld;
 use function basename;
 use function bin2hex;
+use function copy;
 use function date;
 use function dirname;
 use function disk_free_space;
@@ -41,8 +42,11 @@ use function file_exists;
 use function filesize;
 use function fopen;
 use function fsync;
+use function hash_file;
 use function is_dir;
+use function is_file;
 use function is_link;
+use function mkdir;
 use function phpversion;
 use function preg_match;
 use function random_bytes;
@@ -143,20 +147,34 @@ final class WorldMigration{
 
 		$parent = dirname($path);
 		$name = basename($path);
-		self::checkFreeSpace($path, $parent, $format);
+		$upgradeBeforeExport = $from === self::ZIGRITEDB && $format === self::LEVELDB && self::needsFormatMigration($path);
+		self::checkFreeSpace($path, $parent, $format, $upgradeBeforeExport);
 		$staging = Path::join($parent, ".$name.converting-" . bin2hex(random_bytes(4)));
+		$upgraded = null;
 		try{
+			if($upgradeBeforeExport){
+				$upgraded = Path::join($parent, ".$name.converting-" . bin2hex(random_bytes(4)));
+				ZigriteWorld::migrate($path, $upgraded);
+				ZigriteWorld::verify($upgraded);
+			}
 			$result = match(true){
 				$formatMigration => ZigriteWorld::migrate($path, $staging),
 				$format === self::ZIGRITEDB => ZigriteWorld::importBedrock($path, $staging),
-				default => ZigriteWorld::exportBedrock($path, $staging)
+				default => ZigriteWorld::exportBedrock($upgraded ?? $path, $staging)
 			};
 			if($formatMigration){
 				ZigriteWorld::verify($staging);
 			}
+			if($format === self::LEVELDB){
+				$result["files"] = ($result["files"] ?? 0) + self::copyExportExtras($path, $staging);
+			}
 		}catch(\Throwable $e){
 			self::removeQuietly($staging);
 			throw new \RuntimeException("Could not convert $path, the world was not changed: " . $e->getMessage(), 0, $e);
+		}finally{
+			if($upgraded !== null){
+				self::removeQuietly($upgraded);
+			}
 		}
 
 		$original = Path::join($parent, ".$name.original-" . bin2hex(random_bytes(4)));
@@ -233,6 +251,20 @@ final class WorldMigration{
 		return $done;
 	}
 
+	/** An original that could not be restored still owns its world name. */
+	public static function hasInterruptedOriginal(string $path) : bool{
+		$path = rtrim($path, "/\\");
+		$parent = dirname($path);
+		$name = basename($path);
+		$entries = @scandir($parent, SCANDIR_SORT_NONE);
+		foreach($entries === false ? [] : $entries as $entry){
+			if(preg_match(self::ORIGINAL_PATTERN, $entry, $matches) === 1 && $matches[1] === $name && is_dir(Path::join($parent, $entry))){
+				return true;
+			}
+		}
+		return false;
+	}
+
 	/**
 	 * Returns where the original ended up. When the backups can't take it, for example because they're on another
 	 * drive, it's renamed to a hidden backup beside the world instead, so recover() never mistakes it for an
@@ -273,13 +305,59 @@ final class WorldMigration{
 	 * Fails early instead of filling the disk the running server saves to.
 	 * ponytail: factors from real worlds, where an import peaked at 3.4x the size of zlib LevelDB before compaction
 	 */
-	private static function checkFreeSpace(string $path, string $parent, string $format) : void{
+	private static function checkFreeSpace(string $path, string $parent, string $format, bool $upgradeBeforeExport) : void{
 		$size = self::measure($path);
 		$free = @disk_free_space($parent);
-		$needed = (int) ($size * ($format === self::ZIGRITEDB ? 4 : 1.2));
+		$needed = (int) ($size * (($format === self::ZIGRITEDB ? 4 : 1.2) + ($upgradeBeforeExport ? 4 : 0)));
 		if($free !== false && $free < $needed){
 			throw new \RuntimeException("Converting $path needs about " . round($needed / 1048576) . " MB free next to it, but only " . round($free / 1048576) . " MB is free");
 		}
+	}
+
+	/** The native exporter copies bedrock/. Plugins may also keep files beside it. */
+	private static function copyExportExtras(string $source, string $destination, bool $worldRoot = true) : int{
+		$files = 0;
+		foreach(new \DirectoryIterator($source) as $entry){
+			if($entry->isDot()){
+				continue;
+			}
+			$name = $entry->getFilename();
+			if($worldRoot && (
+				$name === "ZIGRITE" || $name === "bedrock" ||
+				($entry->isDir() && preg_match('/^(?:[a-fA-F0-9]{8}-){2}[a-fA-F0-9]{8}\.region$/D', $name) === 1)
+			)){
+				continue;
+			}
+			$target = Path::join($destination, $name);
+			if(file_exists($target) || is_link($target)){
+				throw new \RuntimeException("Cannot preserve $name because it also exists in the exported world");
+			}
+			if($entry->isDir()){
+				if(!mkdir($target)){
+					throw new \RuntimeException("Could not create $target");
+				}
+				$files += self::copyExportExtras($entry->getPathname(), $target, false);
+			}else{
+				$sourcePath = $entry->getPathname();
+				if(!copy($sourcePath, $target) || ($hash = hash_file("sha256", $sourcePath)) === false || $hash !== hash_file("sha256", $target)){
+					throw new \RuntimeException("Could not copy and verify $sourcePath");
+				}
+				$handle = fopen($target, "r+b");
+				if($handle === false){
+					throw new \RuntimeException("Could not open $target for syncing");
+				}
+				try{
+					if(!fsync($handle)){
+						throw new \RuntimeException("Could not sync $target");
+					}
+				}finally{
+					fclose($handle);
+				}
+				++$files;
+			}
+		}
+		self::syncDirectory($destination);
+		return $files;
 	}
 
 	/**
@@ -289,9 +367,16 @@ final class WorldMigration{
 	private static function measure(string $path) : int{
 		$total = 0;
 		$entries = @scandir($path, SCANDIR_SORT_NONE);
-		foreach($entries === false ? [] : $entries as $entry){
-			if($entry === "." || $entry === ".." || is_link($child = Path::join($path, $entry))){
+		if($entries === false){
+			throw new \RuntimeException("Could not read world directory $path");
+		}
+		foreach($entries as $entry){
+			if($entry === "." || $entry === ".."){
 				continue;
+			}
+			$child = Path::join($path, $entry);
+			if(is_link($child) || (!is_dir($child) && !is_file($child))){
+				throw new \RuntimeException("Cannot convert a world containing a link or special file: $child");
 			}
 			if(!is_dir($child)){
 				$total += (int) @filesize($child);

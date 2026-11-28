@@ -29,9 +29,11 @@ use pocketmine\nbt\tag\ListTag;
 use pocketmine\nbt\tag\StringTag;
 use quark\block\VanillaBlocks;
 use quark\FilesystemPaths;
+use quark\lang\Language;
 use quark\scheduler\AsyncPool;
 use quark\scheduler\AsyncTask;
 use quark\Server;
+use quark\ServerConfigGroup;
 use quark\thread\log\AttachableThreadSafeLogger;
 use quark\utils\Filesystem;
 use quark\utils\Utils;
@@ -60,6 +62,7 @@ use function fopen;
 use function fseek;
 use function fwrite;
 use function glob;
+use function hash;
 use function implode;
 use function is_dir;
 use function mkdir;
@@ -69,6 +72,7 @@ use function random_bytes;
 use function rename;
 use function scandir;
 use function str_repeat;
+use function strrev;
 use function symlink;
 use function sys_get_temp_dir;
 use function version_compare;
@@ -208,8 +212,10 @@ final class WorldMigrationTest extends TestCase{
 		self::assertSame($this->records, self::records($result["backup"]), "the backup is the untouched original");
 		self::assertGreaterThan(0, WorldMigration::verify($this->world)["regions"]);
 
+		file_put_contents(Path::join($this->world, "plugin.dat"), "opaque\x00file");
 		$back = WorldMigration::convert($this->world, WorldMigration::LEVELDB, $this->backups);
 		self::assertSame(WorldMigration::ZIGRITEDB, $back["from"]);
+		self::assertSame("opaque\x00file", file_get_contents(Path::join($this->world, "plugin.dat")));
 		self::assertSame(WorldMigration::LEVELDB, WorldMigration::detectFormat($this->world));
 		self::assertSame($this->records, self::records($this->world));
 		self::assertSame($levelDat, file_get_contents(Path::join($this->world, "level.dat")));
@@ -405,7 +411,9 @@ final class WorldMigrationTest extends TestCase{
 		rename($aside, $original = Path::join($this->worlds, ".world.original-12345678"));
 		mkdir(Path::join($this->worlds, ".other.converting-89abcdef.zigrite-partial"));
 
-		self::assertSame(2, $this->manager()->removeInterruptedWorldFiles(), "the restored world is not a leftover");
+		$manager = $this->manager();
+		self::assertFalse($manager->generateWorld("world", WorldCreationOptions::create()));
+		self::assertSame(2, $manager->removeInterruptedWorldFiles(), "the restored world is not a leftover");
 		$this->runTasks();
 		self::assertSame(WorldMigration::LEVELDB, WorldMigration::detectFormat($this->world));
 		self::assertSame($this->records, self::records($this->world));
@@ -454,18 +462,124 @@ final class WorldMigrationTest extends TestCase{
 		$manager->convertWorld("world", "leveldb");
 	}
 
-	public function testStartupMigrationOnlyRunsWhenAutomatic() : void{
+	public function testAutomaticLoadingAndLegacyPluginResult() : void{
 		$manager = $this->manager();
-		$manager->migrateOnStartup("world");
-		self::assertSame(WorldMigration::LEVELDB, WorldMigration::detectFormat($this->world));
 		$manager->setMigrationMode(WorldMigration::MODE_AUTOMATIC);
-		$manager->migrateOnStartup("world");
-		$manager->migrateOnStartup("missing");
+		$providers = $manager->getProviderManager();
+		$leveldb = $providers->getDefault();
+		$zigrite = $providers->getProviderByName(WorldMigration::ZIGRITEDB);
+		self::assertInstanceOf(WritableWorldProviderManagerEntry::class, $zigrite);
+		$providers->setDefault($zigrite);
+		self::assertTrue($manager->loadWorld("world"));
+		self::assertTrue($manager->isWorldLoaded("world"));
+		self::assertSame([], $this->tasks);
 		self::assertSame(WorldMigration::ZIGRITEDB, WorldMigration::detectFormat($this->world));
-		$manager->migrateOnStartup("world");
-		self::assertCount(1, Utils::assumeNotFalse(glob(Path::join($this->backups, "world-*"))));
+		$manager->unloadWorld($manager->getWorldByName("world") ?? self::fail("Missing world"));
+		$this->tick = 1;
+		self::assertTrue($manager->loadWorldAsync("world")->value());
+		self::assertSame([], $this->tasks);
+		$manager->unloadWorld($manager->getWorldByName("world") ?? self::fail("Missing world"));
+		$providers->setDefault($leveldb);
+		foreach([WorldMigration::MODE_OFF, WorldMigration::MODE_MANUAL] as $mode){
+			$manager->setMigrationMode($mode);
+			self::assertTrue($manager->loadWorld("world"));
+			self::assertSame(WorldMigration::ZIGRITEDB, WorldMigration::detectFormat($this->world));
+			$manager->unloadWorld($manager->getWorldByName("world") ?? self::fail("Missing world"));
+		}
+		$manager->setMigrationMode(WorldMigration::MODE_AUTOMATIC);
+		self::assertFalse($manager->loadWorld("world"));
+		$load = $manager->loadWorldAsync("world");
+		self::assertTrue($load->isPending());
+		self::assertSame($load, $manager->loadWorldAsync("world"));
+		self::assertFalse($manager->isWorldLoaded("world"));
+		symlink($this->world, Path::join($this->worlds, "alias"));
+		self::assertFalse($manager->loadWorld("alias"));
+		self::assertFalse($manager->generateWorld("alias/child", WorldCreationOptions::create()));
+		self::assertCount(1, $this->tasks);
+		$this->runTasks();
+		self::assertTrue($load->value());
+		self::assertTrue($manager->isWorldLoaded("world"));
+		self::assertTrue($manager->loadWorld("world"));
+		self::assertSame(WorldMigration::LEVELDB, WorldMigration::detectFormat($this->world));
+		self::assertCount(2, Utils::assumeNotFalse(glob(Path::join($this->backups, "world-*"))));
+		$manager->unloadWorld($manager->getWorldByName("world") ?? self::fail("Missing world"));
 	}
 
+	public function testFailedAutomaticLoadCanRetryAndShutdownDoesNotOpenTheWorld() : void{
+		$manager = $this->manager();
+		$providers = $manager->getProviderManager();
+		$zigrite = $providers->getProviderByName(WorldMigration::ZIGRITEDB);
+		self::assertInstanceOf(WritableWorldProviderManagerEntry::class, $zigrite);
+		$providers->setDefault($zigrite);
+		$manager->setMigrationMode(WorldMigration::MODE_AUTOMATIC);
+		$held = new LevelDB($this->world, self::logger());
+		self::assertFalse($manager->loadWorld("world"));
+		self::assertSame([], $this->tasks);
+		$held->close();
+
+		$this->tick = 1;
+		$held = new LevelDB($this->world, self::logger());
+		$failed = $manager->loadWorldAsync("world");
+		$this->runTasks();
+		self::assertTrue($failed->isRejected());
+		$held->close();
+		self::assertSame($this->records, self::records($this->world));
+		$retry = $manager->loadWorldAsync("world");
+		self::assertTrue($retry->isPending());
+		self::assertFalse($manager->generateWorld("world/child", WorldCreationOptions::create()));
+		try{
+			$manager->deleteWorld("world");
+			self::fail("Deleted a world reserved for loading");
+		}catch(\InvalidArgumentException){
+		}
+		$this->running = false;
+		$this->runTasks();
+		self::assertFalse($retry->value());
+		self::assertFalse($manager->isWorldLoaded("world"));
+		self::assertSame(WorldMigration::ZIGRITEDB, WorldMigration::detectFormat($this->world));
+		$this->running = true;
+		self::assertTrue($manager->loadWorld("world"));
+		$manager->unloadWorld($manager->getWorldByName("world") ?? self::fail("Missing world"));
+	}
+
+	public function testOldZigriteWorldMigratesToTheConfiguredFormat() : void{
+		$manager = $this->manager();
+		$manager->setMigrationMode(WorldMigration::MODE_AUTOMATIC);
+		$providers = $manager->getProviderManager();
+		$leveldb = $providers->getDefault();
+		$zigrite = $providers->getProviderByName(WorldMigration::ZIGRITEDB);
+		self::assertInstanceOf(WritableWorldProviderManagerEntry::class, $zigrite);
+
+		foreach([$leveldb, $zigrite] as $tick => $target){
+			$name = "old-$tick";
+			$path = Path::join($this->worlds, $name);
+			ZigriteDB::generate($path, $name, WorldCreationOptions::create());
+			$header = "ZGWD" . pack("v2", 1, 0);
+			$oldFormat = $header . strrev(hash("crc32c", $header, true));
+			file_put_contents(Path::join($path, "ZIGRITE"), $oldFormat);
+			self::assertTrue(WorldMigration::needsFormatMigration($path));
+
+			$providers->setDefault($target);
+			$this->tick = $tick;
+			$load = $manager->loadWorldAsync($name);
+			self::assertSame($tick !== 0, $load->isPending());
+			self::assertCount($tick, $this->tasks);
+			$this->runTasks();
+			self::assertTrue($load->value());
+			$manager->unloadWorld($manager->getWorldByName($name) ?? self::fail("Missing world"));
+
+			$format = $tick === 0 ? WorldMigration::LEVELDB : WorldMigration::ZIGRITEDB;
+			self::assertSame($format, WorldMigration::detectFormat($path));
+			if($format === WorldMigration::ZIGRITEDB){
+				self::assertFalse(WorldMigration::needsFormatMigration($path));
+			}
+			$backup = glob(Path::join($this->backups, "$name-zigritedb-*"))[0] ?? self::fail("Missing backup");
+			self::assertSame($oldFormat, file_get_contents(Path::join($backup, "ZIGRITE")));
+		}
+	}
+
+	private bool $running = true;
+	private int $tick = 0;
 	/** @var AsyncTask[] */
 	private array $tasks = [];
 
@@ -476,6 +590,12 @@ final class WorldMigrationTest extends TestCase{
 			return 0;
 		});
 		$server = $this->createMock(Server::class);
+		$server->method("isRunning")->willReturnCallback(fn() => $this->running);
+		$server->method("getTick")->willReturnCallback(fn() => $this->tick);
+		$server->method("getLanguage")->willReturn(new Language("eng"));
+		$config = Path::join($this->root, "server.toml");
+		file_put_contents($config, "");
+		$server->method("getConfigGroup")->willReturn(ServerConfigGroup::load($config));
 		$server->method("getAsyncPool")->willReturn($pool);
 		$server->method("getFilesystemPaths")->willReturn(new FilesystemPaths($this->root, Path::join($this->root, "plugins")));
 		$server->method("getLogger")->willReturn(new class extends AttachableThreadSafeLogger{

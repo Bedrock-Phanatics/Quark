@@ -1575,7 +1575,6 @@ class Server{
 				$anyWorldFailedToLoad = true;
 				continue;
 			}
-			$this->worldManager->migrateOnStartup($name);
 			if(!$this->worldManager->loadWorld($name, true)){
 				if($this->worldManager->isWorldGenerated($name)){
 					//allow checking if other worlds are loadable, so the user gets all the errors in one go
@@ -1634,7 +1633,6 @@ class Server{
 				$default = "world";
 				$this->configGroup->setConfigString(ServerProperties::DEFAULT_WORLD_NAME, "world");
 			}
-			$this->worldManager->migrateOnStartup($default);
 			if(!$this->worldManager->loadWorld($default, true)){
 				if($this->worldManager->isWorldGenerated($default)){
 					$this->logger->emergency($this->language->translate(KnownTranslationFactory::quark_level_defaultError()));

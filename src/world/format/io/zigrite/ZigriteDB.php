@@ -27,6 +27,7 @@ use quark\world\format\io\data\BedrockWorldData;
 use quark\world\format\io\exception\CorruptedChunkException;
 use quark\world\format\io\exception\CorruptedWorldException;
 use quark\world\format\io\exception\UnsupportedWorldFormatException;
+use quark\world\format\io\exception\WorldFormatNeedsMigrationException;
 use quark\world\format\io\exception\WorldInUseException;
 use quark\world\format\io\leveldb\BedrockWorldProvider;
 use quark\world\format\io\leveldb\ChunkDataKey;
@@ -100,7 +101,7 @@ final class ZigriteDB extends BedrockWorldProvider{
 			$this->world = new ZigriteWorld($path, self::options());
 		}catch(ZigriteException $e){
 			throw match($e->getCode()){
-				self::STATUS_NEEDS_MIGRATION => new UnsupportedWorldFormatException($e->getMessage(), 0, $e),
+				self::STATUS_NEEDS_MIGRATION => new WorldFormatNeedsMigrationException($e->getMessage(), 0, $e),
 				//another server, or a zigrite command, has the world open
 				self::STATUS_BUSY => new WorldInUseException($e->getMessage(), 0, $e),
 				default => new CorruptedWorldException($e->getMessage(), 0, $e),

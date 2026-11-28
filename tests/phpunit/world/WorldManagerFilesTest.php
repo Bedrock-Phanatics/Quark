@@ -46,6 +46,7 @@ use quark\utils\Filesystem;
 use quark\world\format\Chunk;
 use quark\world\format\io\WorldProviderManager;
 use Symfony\Component\Filesystem\Path;
+use function file_get_contents;
 use function file_put_contents;
 use function gc_collect_cycles;
 use function is_dir;
@@ -78,6 +79,7 @@ final class WorldManagerFilesTest extends TestCase{
 			return 0;
 		});
 		$server = $this->createMock(Server::class);
+		$server->method("isRunning")->willReturn(true);
 		$server->method("getAsyncPool")->willReturn($pool);
 		$server->method("getLanguage")->willReturn(new Language("eng"));
 		$server->method("getViewDistance")->willReturn(8);
@@ -364,10 +366,14 @@ final class WorldManagerFilesTest extends TestCase{
 	public function testRemovesInterruptedWorldFiles() : void{
 		$this->makeWorld("keep");
 		$this->makeWorld("maps/arena");
+		$deep = Path::join($this->root, "a/b/c/d/e/f/g/h/i/j");
+		mkdir(Path::join($deep, ".arena.original-aabbccdd/db"), 0777, true);
+		file_put_contents(Path::join($deep, ".arena.original-aabbccdd/level.dat"), "original");
 		$leftovers = [
 			Path::join($this->root, ".copy.copying-0123abcd"),
 			Path::join($this->root, ".old.deleting-89abcdef"),
 			Path::join($this->root, "maps", ".pvp.copying-deadbeef"),
+			Path::join($deep, ".arena.converting-deadbeef.zigrite-partial"),
 		];
 		foreach($leftovers as $path){
 			mkdir(Path::join($path, "db"), 0777, true);
@@ -378,8 +384,9 @@ final class WorldManagerFilesTest extends TestCase{
 			mkdir($path, 0777, true);
 		}
 
-		self::assertSame(3, $this->manager->removeInterruptedWorldFiles());
+		self::assertSame(4, $this->manager->removeInterruptedWorldFiles());
 		$this->runTasks();
+		self::assertSame("original", file_get_contents(Path::join($deep, "arena/level.dat")));
 		foreach($leftovers as $path){
 			self::assertFalse(is_dir($path), $path);
 		}
