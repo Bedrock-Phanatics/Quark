@@ -58,7 +58,6 @@ final class ResourcePacksPacketHandlerTest extends TestCase{
 	 */
 	private function session() : NetworkSession{
 		$session = $this->createMock(NetworkSession::class);
-		$session->method("isConnected")->willReturn(true);
 		$session->method("sendDataPacket")->willReturnCallback(function(ClientboundPacket $packet) : bool{
 			$this->sent[] = $packet;
 			return true;
@@ -104,11 +103,10 @@ final class ResourcePacksPacketHandlerTest extends TestCase{
 		);
 	}
 
-	public function testChunksWaitForTheirReceiptsWithinAWindow() : void{
+	public function testEachChunkWaitsForThePreviousReceipt() : void{
 		/** @var list<Deferred<null>> $receipts */
 		$receipts = [];
 		$session = $this->createMock(NetworkSession::class);
-		$session->method("isConnected")->willReturn(true);
 		$session->method("sendDataPacketWithReceipt")->willReturnCallback(function(ClientboundPacket $packet, bool $immediate) use (&$receipts) : Promise{
 			self::assertTrue($immediate);
 			$this->sent[] = $packet;
@@ -126,10 +124,10 @@ final class ResourcePacksPacketHandlerTest extends TestCase{
 			fn(ResourcePackChunkDataPacket $packet) : int => $packet->chunkIndex,
 			array_filter($this->sent, fn(ClientboundPacket $packet) : bool => $packet instanceof ResourcePackChunkDataPacket)
 		));
-		self::assertSame([0, 1, 2, 3], $sentChunks());
+		self::assertSame([0], $sentChunks());
 
 		array_shift($receipts)?->resolve(null);
-		self::assertSame([0, 1, 2, 3, 4], $sentChunks());
+		self::assertSame([0, 1], $sentChunks());
 
 		while(count($receipts) > 0){
 			array_shift($receipts)?->resolve(null);

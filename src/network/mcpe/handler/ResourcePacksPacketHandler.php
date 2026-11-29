@@ -60,11 +60,11 @@ class ResourcePacksPacketHandler extends PacketHandler{
 	private const PACK_CHUNK_SIZE = 256 * 1024; //256KB
 
 	/**
-	 * Chunks sent but not yet confirmed by the transport. Each one waits for its receipt, so a slow client holds back
-	 * its own download instead of filling the send buffer, and memory stays at this many chunks per session. A few
-	 * keep the link busy while a receipt comes back.
+	 * Chunks sent but not yet confirmed by the transport, which paces downloads to what the client takes. Larger values
+	 * gained nothing on NetherNet, whose SCTP buffer keeps the link busy while a receipt comes back, and on RakNet the
+	 * client may choke and cause the download speed to drop (due to ACKs taking too long to arrive).
 	 */
-	private const MAX_CHUNKS_IN_FLIGHT = 4;
+	private const MAX_CONCURRENT_CHUNK_REQUESTS = 1;
 
 	/**
 	 * All chemistry resource packs need to be listed here to get chemistry blocks to render
@@ -277,30 +277,31 @@ class ResourcePacksPacketHandler extends PacketHandler{
 	}
 
 	private function processChunkRequestQueue() : void{
-		while($this->activeRequests < self::MAX_CHUNKS_IN_FLIGHT && !$this->requestQueue->isEmpty() && $this->session->isConnected()){
-			/**
-			 * @var ResourcePack $pack
-			 * @var int          $chunkIndex
-			 */
-			[$pack, $chunkIndex] = $this->requestQueue->dequeue();
-
-			$packId = $pack->getPackId();
-			$offset = $chunkIndex * self::PACK_CHUNK_SIZE;
-			$chunkData = $pack->getPackChunk($offset, self::PACK_CHUNK_SIZE);
-			$this->activeRequests++;
-			//sent at once, since the chunk was only held back for the window
-			$this->session
-				->sendDataPacketWithReceipt(ResourcePackChunkDataPacket::create($packId, $chunkIndex, $offset, $chunkData), true)
-				->observe(
-					function() : void{
-						$this->activeRequests--;
-						$this->processChunkRequestQueue();
-					},
-					function() : void{
-						//this may have been cancelled by a disconnection - this will do nothing in that case
-						$this->disconnectWithError("Plugin interrupted sending of resource packs");
-					}
-				);
+		if($this->activeRequests >= self::MAX_CONCURRENT_CHUNK_REQUESTS || $this->requestQueue->isEmpty()){
+			return;
 		}
+		/**
+		 * @var ResourcePack $pack
+		 * @var int          $chunkIndex
+		 */
+		[$pack, $chunkIndex] = $this->requestQueue->dequeue();
+
+		$packId = $pack->getPackId();
+		$offset = $chunkIndex * self::PACK_CHUNK_SIZE;
+		$chunkData = $pack->getPackChunk($offset, self::PACK_CHUNK_SIZE);
+		$this->activeRequests++;
+		//the chunk already waited for the previous receipt, so it shouldn't wait for the tick's flush too
+		$this->session
+			->sendDataPacketWithReceipt(ResourcePackChunkDataPacket::create($packId, $chunkIndex, $offset, $chunkData), true)
+			->observe(
+				function() : void{
+					$this->activeRequests--;
+					$this->processChunkRequestQueue();
+				},
+				function() : void{
+					//this may have been cancelled by a disconnection - this will do nothing in that case
+					$this->disconnectWithError("Plugin interrupted sending of resource packs");
+				}
+			);
 	}
 }

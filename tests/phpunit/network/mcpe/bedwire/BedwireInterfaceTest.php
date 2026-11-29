@@ -146,10 +146,17 @@ final class BedwireInterfaceTest extends TestCase{
 	public function testOverloadDisconnectsNameTheirCause() : void{
 		$session = $this->createMock(NetworkSession::class);
 		$session->expects(self::once())->method("onClientDisconnect")->with("Too much network traffic (the client stopped reading until its send buffer filled)");
+		$other = $this->createMock(NetworkSession::class);
+		$other->expects(self::once())->method("onClientDisconnect")->with("Too much network traffic");
 		$interface = $this->interface($session);
-		//one fewer than the counter shows, as if a send buffer overload had just been counted
+		new \ReflectionProperty(BedwireInterface::class, "sessions")->setValue($interface, [self::SESSION => $session, 2 => $other]);
+		//one fewer than the counter shows, as if one send buffer overload had just been counted
 		new \ReflectionProperty(BedwireInterface::class, "overloads")->setValue($interface, ["overload_send_buffer" => -1]);
-		new \ReflectionMethod(BedwireInterface::class, "dispatchEvents")->invoke($interface, $this->server, [BedwireServer::EVENT_DISCONNECT, self::SESSION, BedwireServer::REASON_OVERLOAD]);
+		//the second disconnect finds that count already reported
+		new \ReflectionMethod(BedwireInterface::class, "dispatchEvents")->invoke($interface, $this->server, [
+			BedwireServer::EVENT_DISCONNECT, self::SESSION, BedwireServer::REASON_OVERLOAD,
+			BedwireServer::EVENT_DISCONNECT, 2, BedwireServer::REASON_OVERLOAD,
+		]);
 	}
 
 	private function deferredInterface(NetworkSession $session) : BedwireInterface{

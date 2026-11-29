@@ -53,7 +53,6 @@ use function array_slice;
 use function count;
 use function implode;
 use function intdiv;
-use function is_int;
 use function mb_strcut;
 use function spl_object_id;
 use function strlen;
@@ -348,22 +347,19 @@ final class BedwireInterface implements AdvancedNetworkInterface{
 	}
 
 	/**
-	 * Names what tripped the overload disconnect just reported, from the counters that moved since the last one.
+	 * Names what tripped the overload disconnect just reported. Every overload is counted before its disconnect event
+	 * is published, so each disconnect takes one count from a cause whose counter is ahead of those already reported.
 	 */
 	private function overloadCause(BedwireServer $bedwire) : ?string{
 		$stats = $bedwire->getStatistics();
-		$causes = [];
 		foreach(self::OVERLOAD_CAUSES as $key => $description){
-			$count = $stats[$key] ?? null;
-			if(!is_int($count)){
-				continue;
+			$reported = $this->overloads[$key] ?? 0;
+			if(($stats[$key] ?? 0) > $reported){
+				$this->overloads[$key] = $reported + 1;
+				return $description;
 			}
-			if($count > ($this->overloads[$key] ?? 0)){
-				$causes[] = $description;
-			}
-			$this->overloads[$key] = $count;
 		}
-		return $causes !== [] ? implode(", ", $causes) : null;
+		return null;
 	}
 
 	private static function disconnectReason(int $reason, ?string $overloadCause = null) : Translatable|string{
