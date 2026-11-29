@@ -29,9 +29,12 @@ use quark\utils\Filesystem;
 use quark\utils\Utils;
 use Symfony\Component\Filesystem\Path;
 use function array_map;
+use function array_unique;
 use function count;
 use function dirname;
+use function explode;
 use function fclose;
+use function file;
 use function fopen;
 use function fwrite;
 use function implode;
@@ -44,7 +47,10 @@ use function parse_ini_file;
 use function preg_last_error_msg;
 use function preg_match_all;
 use function str_replace;
+use function strpos;
 use function strtoupper;
+use function substr;
+use function var_export;
 use const INI_SCANNER_RAW;
 use const SORT_NUMERIC;
 use const SORT_STRING;
@@ -219,6 +225,46 @@ HEADER);
 	echo "Done generating KnownTranslationFactory.\n";
 }
 
+/** @param array<string, string> $languageDefinitions */
+function generate_client_translation_keys(array $languageDefinitions, string $fileHeader, string $clientLanguagePath) : void{
+	$clientDefinitions = [];
+	foreach(Utils::assumeNotFalse(file($clientLanguagePath)) as $line){
+		$separator = strpos($line, "=");
+		if($separator !== false && $line[0] !== "#"){
+			$clientDefinitions[substr($line, 0, $separator)] = explode("\t", substr($line, $separator + 1), 2)[0];
+		}
+	}
+	if(!isset($clientDefinitions["chat.type.text"])){
+		throw new \InvalidArgumentException("Expected a vanilla Bedrock language file");
+	}
+
+	$file = safe_fopen(dirname(__DIR__, 2) . '/generated/lang/ClientTranslationKeys.php', 'wb');
+	fwrite($file, $fileHeader . NS_HEADER);
+	fwrite($file, <<<'HEADER'
+/**
+ * Quark translations with compatible templates in Mojang's Bedrock 1.26.60.5 en_US.lang.
+ * Regenerate with known-translation-apis.php and the matching Bedrock Samples language file.
+ *
+ * @internal
+ */
+final class ClientTranslationKeys{
+	public const SUPPORTED = [
+
+HEADER);
+	ksort($languageDefinitions, SORT_STRING);
+	foreach($languageDefinitions as $key => $serverText){
+		if(isset($clientDefinitions[$key])){
+			preg_match_all(PARAMETER_REGEX, $serverText, $serverParameters);
+			$clientCount = preg_match_all('/%(?:\d+\$)?[sdif]/', $clientDefinitions[$key]);
+			if(count(array_unique($serverParameters[1])) === $clientCount){
+				fwrite($file, "\t\t" . var_export($key, true) . " => " . $clientCount . ",\n");
+			}
+		}
+	}
+	fwrite($file, "\t];\n}\n");
+	fclose($file);
+}
+
 $fileHeader = Filesystem::fileGetContents(__DIR__ . "/templates/header.php");
 
 $lang = parse_ini_file(Path::join(\quark\LOCALE_DATA_PATH, "eng.ini"), false, INI_SCANNER_RAW);
@@ -230,3 +276,6 @@ if($lang === false){
 generate_known_translation_keys($lang, $fileHeader);
 generate_known_translation_parameter_info($lang, $fileHeader);
 generate_known_translation_factory($lang, $fileHeader);
+if(isset($argv[1])){
+	generate_client_translation_keys($lang, $fileHeader, $argv[1]);
+}

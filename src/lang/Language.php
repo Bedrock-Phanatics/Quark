@@ -27,6 +27,8 @@ use quark\utils\Utils;
 use Symfony\Component\Filesystem\Path;
 use function array_filter;
 use function array_map;
+use function array_slice;
+use function array_values;
 use function count;
 use function explode;
 use function file_exists;
@@ -188,6 +190,51 @@ class Language{
 		return $baseText;
 	}
 
+	/**
+	 * @internal
+	 * @return array{string, list<string>, bool} Message, parameters and whether the client needs to localize it.
+	 */
+	public function prepareClientTranslation(Translatable $message) : array{
+		$key = $message->getText();
+		$parameters = $message->getParameters();
+		$given = count($parameters);
+		$clientParameterCount = ClientTranslationKeys::SUPPORTED[$key] ?? null;
+		$localize = $clientParameterCount !== null;
+		$remaining = $clientParameterCount ?? 0;
+		$baseText = $localize ? null : $this->internalGet($key);
+		if(!$localize && $baseText === null){
+			if(!str_contains($key, "%")){
+				// Unknown keys may be provided by client resource packs.
+				$localize = true;
+				$remaining = $given;
+			}else{
+				$baseText = $this->parseTranslationKeys($key, function(string $token) use ($given, &$localize, &$remaining) : string{
+					if($token === "%"){
+						return $token;
+					}
+					$id = substr($token, 1);
+					$clientParameterCount = ClientTranslationKeys::SUPPORTED[$id] ?? null;
+					if($clientParameterCount === null && ($template = $this->internalGet($id)) !== null){
+						return $template;
+					}
+					$localize = true;
+					$remaining = max($remaining, $clientParameterCount ?? $given);
+					return $token;
+				});
+			}
+		}
+
+		foreach($parameters as $i => $parameter){
+			if($parameter instanceof Translatable){
+				$parameters[$i] = $parameter = $this->translate($parameter);
+			}
+			if($baseText !== null){
+				$baseText = str_replace("{%$i}", $parameter, $baseText);
+			}
+		}
+		return [$baseText ?? $key, array_values(array_slice($parameters, 0, $remaining)), $localize];
+	}
+
 	protected function internalGet(string $id) : ?string{
 		return $this->lang[$id] ?? $this->fallbackLang[$id] ?? null;
 	}
@@ -233,8 +280,21 @@ class Language{
 	 *                                used to allow a client to do its own translating of vanilla strings.
 	 */
 	protected function parseTranslation(string $text, ?string $onlyPrefix = null, int &$parameterCount = 0) : string{
+		if(!str_contains($text, "%")){
+			$parameterCount = 0;
+			return $text;
+		}
 		$givenParameterCount = $parameterCount;
 		$untranslatedParameterCount = 0;
+		$result = $this->parseTranslationKeys($text, function(string $token) use ($onlyPrefix, &$untranslatedParameterCount, $givenParameterCount) : string{
+			return $this->replaceTranslationKey($token, $onlyPrefix, $untranslatedParameterCount, $givenParameterCount);
+		});
+		$parameterCount = $untranslatedParameterCount;
+		return $result;
+	}
+
+	/** @param \Closure(string) : string $replace */
+	private function parseTranslationKeys(string $text, \Closure $replace) : string{
 		$newString = "";
 
 		$replaceString = null;
@@ -252,7 +312,7 @@ class Language{
 				){
 					$replaceString .= $c;
 				}else{
-					$newString .= $this->replaceTranslationKey($replaceString, $onlyPrefix, $untranslatedParameterCount, $givenParameterCount);
+					$newString .= $replace($replaceString);
 					$replaceString = null;
 
 					if($c === "%"){
@@ -269,10 +329,9 @@ class Language{
 		}
 
 		if($replaceString !== null){
-			$newString .= $this->replaceTranslationKey($replaceString, $onlyPrefix, $untranslatedParameterCount, $givenParameterCount);
+			$newString .= $replace($replaceString);
 		}
 
-		$parameterCount = $untranslatedParameterCount;
 		return $newString;
 	}
 }

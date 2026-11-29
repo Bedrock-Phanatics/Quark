@@ -133,10 +133,7 @@ use Vow\CancelledException;
 use Vow\Deferred;
 use Vow\Promise;
 use function array_chunk;
-use function array_map;
 use function array_push;
-use function array_slice;
-use function array_values;
 use function bin2hex;
 use function chr;
 use function count;
@@ -1722,40 +1719,41 @@ class NetworkSession{
 	}
 
 	/**
-	 * @return string[][]
-	 * @phpstan-return array{string, list<string>}
+	 * @return array{string, list<string>}
 	 */
 	public function prepareClientTranslatableMessage(Translatable $message) : array{
-		//we can't send nested translations to the client, so make sure they are always pre-translated by the server
-		$language = $this->player->getLanguage();
-		$parameters = array_map(fn(string|Translatable $p) => $p instanceof Translatable ? $language->translate($p) : $p, $message->getParameters());
-		$untranslatedParameterCount = 0;
-		$translated = $language->translateString($message->getText(), $parameters, "quark.", $untranslatedParameterCount);
-		return [$translated, array_values(array_slice($parameters, 0, $untranslatedParameterCount))];
+		[$text, $parameters] = $this->player->getLanguage()->prepareClientTranslation($message);
+		return [$text, $parameters];
 	}
 
 	public function onChatMessage(Translatable|string $message) : void{
 		if($message instanceof Translatable){
+			$language = $this->player->getLanguage();
 			if(!$this->server->isLanguageForced()){
-				$this->sendDataPacket(TextPacket::translation(...$this->prepareClientTranslatableMessage($message)));
-			}else{
-				$this->sendDataPacket(TextPacket::raw($this->player->getLanguage()->translate($message)));
+				[$message, $parameters, $localize] = $language->prepareClientTranslation($message);
+				$this->sendDataPacket($localize ? TextPacket::translation($message, $parameters) : TextPacket::raw($message));
+				return;
 			}
-		}else{
-			$this->sendDataPacket(TextPacket::raw($message));
+			$message = $language->translate($message);
 		}
+		$this->sendDataPacket(TextPacket::raw($message));
 	}
 
 	public function onJukeboxPopup(Translatable|string $message) : void{
 		$parameters = [];
+		$localize = true;
 		if($message instanceof Translatable){
+			$language = $this->player->getLanguage();
 			if(!$this->server->isLanguageForced()){
-				[$message, $parameters] = $this->prepareClientTranslatableMessage($message);
+				[$message, $parameters, $localize] = $language->prepareClientTranslation($message);
 			}else{
-				$message = $this->player->getLanguage()->translate($message);
+				$message = $language->translate($message);
+				$localize = false;
 			}
 		}
-		$this->sendDataPacket(TextPacket::jukeboxPopup($message, $parameters));
+		$packet = TextPacket::jukeboxPopup($message, $parameters);
+		$packet->needsTranslation = $localize;
+		$this->sendDataPacket($packet);
 	}
 
 	public function onPopup(string $message) : void{
