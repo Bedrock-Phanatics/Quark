@@ -835,6 +835,37 @@ class NetworkSession{
 		}
 	}
 
+	/**
+	 * For transports whose receipts are cumulative and in order, where one receipt answers every earlier one.
+	 */
+	public function handleAckReceiptsUpTo(int $receiptId) : void{
+		if(!$this->connected){
+			return;
+		}
+		$resolved = [];
+		//receipt IDs are handed out in increasing order, so the oldest come first
+		foreach($this->ackPromisesByReceiptId as $id => $deferreds){
+			if($id > $receiptId){
+				break;
+			}
+			unset($this->ackPromisesByReceiptId[$id]);
+			array_push($resolved, ...$deferreds);
+		}
+		self::resolveAll($resolved);
+	}
+
+	/**
+	 * @phpstan-param list<Deferred<null>> $ackPromises
+	 */
+	private function trackAckPromises(array $ackPromises) : ?int{
+		if(count($ackPromises) === 0){
+			return null;
+		}
+		$receiptId = $this->nextAckReceiptId++;
+		$this->ackPromisesByReceiptId[$receiptId] = $ackPromises;
+		return $receiptId;
+	}
+
 	/** @phpstan-param list<Deferred<null>> $deferreds */
 	private static function resolveAll(array $deferreds) : void{
 		foreach($deferreds as $deferred){
@@ -947,7 +978,8 @@ class NetworkSession{
 	}
 
 	/**
-	 * Resolves once the client acknowledges the packet, or once it's queued on transports without receipts.
+	 * Resolves once the transport confirms the packet: when the client acknowledges it on RakNet, or when it has left
+	 * the send buffer on NetherNet, so waiting on it paces a sender to what the client takes.
 	 * Cancelled if the packet is dropped by a plugin or the session closes first.
 	 *
 	 * @phpstan-return Promise<null>
@@ -1057,9 +1089,7 @@ class NetworkSession{
 				$ackPromises = $this->sendBufferAckPromises;
 				$this->sendBufferAckPromises = [];
 				if($this->sender instanceof NativeBatchPacketSender && $this->compressedQueue->isEmpty()){
-					$this->sender->sendBatch($batch, 0);
-					//NetherNet's reliable channel has no per-batch acknowledgements, so queueing is as far as we can follow
-					self::resolveAll($ackPromises);
+					$this->sender->sendBatch($batch, 0, $this->trackAckPromises($ackPromises));
 					return;
 				}
 
@@ -1197,9 +1227,7 @@ class NetworkSession{
 					return;
 				}
 			}
-			$this->sender->sendBatch($payload, $this->enableCompression ? 1 : 0);
-			//NetherNet's reliable channel has no per-batch acknowledgements, so queueing is as far as we can follow
-			self::resolveAll($ackPromises);
+			$this->sender->sendBatch($payload, $this->enableCompression ? 1 : 0, $this->trackAckPromises($ackPromises));
 			return;
 		}
 		if($this->cipher !== null){
@@ -1208,13 +1236,7 @@ class NetworkSession{
 			PulseZones::$playerNetworkSendEncrypt->stop($playerNetworkSendEncryptScope);
 		}
 
-		if(count($ackPromises) > 0){
-			$ackReceiptId = $this->nextAckReceiptId++;
-			$this->ackPromisesByReceiptId[$ackReceiptId] = $ackPromises;
-		}else{
-			$ackReceiptId = null;
-		}
-		$this->sender->send($payload, $immediate, $ackReceiptId);
+		$this->sender->send($payload, $immediate, $this->trackAckPromises($ackPromises));
 	}
 
 	/**

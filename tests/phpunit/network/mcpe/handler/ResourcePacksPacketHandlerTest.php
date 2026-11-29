@@ -26,6 +26,7 @@ namespace quark\network\mcpe\handler;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use pocketmine\network\mcpe\protocol\ClientboundPacket;
+use pocketmine\network\mcpe\protocol\ResourcePackChunkDataPacket;
 use pocketmine\network\mcpe\protocol\ResourcePackChunkRequestPacket;
 use pocketmine\network\mcpe\protocol\ResourcePackClientResponsePacket;
 use pocketmine\network\mcpe\protocol\types\ResourcePackClientResponseStatus;
@@ -34,9 +35,14 @@ use quark\network\mcpe\protocol\EncodedPacket;
 use quark\network\PacketHandlingException;
 use quark\resourcepacks\ResourcePack;
 use Ramsey\Uuid\Uuid;
+use Vow\Deferred;
 use Vow\Promise;
+use function array_filter;
 use function array_map;
+use function array_shift;
+use function array_values;
 use function bin2hex;
+use function count;
 use function str_repeat;
 
 final class ResourcePacksPacketHandlerTest extends TestCase{
@@ -52,6 +58,7 @@ final class ResourcePacksPacketHandlerTest extends TestCase{
 	 */
 	private function session() : NetworkSession{
 		$session = $this->createMock(NetworkSession::class);
+		$session->method("isConnected")->willReturn(true);
 		$session->method("sendDataPacket")->willReturnCallback(function(ClientboundPacket $packet) : bool{
 			$this->sent[] = $packet;
 			return true;
@@ -63,11 +70,11 @@ final class ResourcePacksPacketHandlerTest extends TestCase{
 		return $session;
 	}
 
-	private function handler(NetworkSession $session) : ResourcePacksPacketHandler{
+	private function handler(NetworkSession $session, int $packSize = self::PACK_SIZE) : ResourcePacksPacketHandler{
 		$pack = $this->createMock(ResourcePack::class);
 		$pack->method("getPackId")->willReturn(self::PACK_ID);
 		$pack->method("getPackVersion")->willReturn("1.0.0");
-		$pack->method("getPackSize")->willReturn(self::PACK_SIZE);
+		$pack->method("getPackSize")->willReturn($packSize);
 		$pack->method("getSha256")->willReturn(str_repeat("\xab", 32));
 		$pack->method("getPackChunk")->willReturnCallback(fn(int $start, int $length) : string => "chunk at $start");
 
@@ -95,6 +102,39 @@ final class ResourcePacksPacketHandlerTest extends TestCase{
 			],
 			array_map(fn(ClientboundPacket $packet) : string => bin2hex(EncodedPacket::of($packet)->getBytes()), $this->sent)
 		);
+	}
+
+	public function testChunksWaitForTheirReceiptsWithinAWindow() : void{
+		/** @var list<Deferred<null>> $receipts */
+		$receipts = [];
+		$session = $this->createMock(NetworkSession::class);
+		$session->method("isConnected")->willReturn(true);
+		$session->method("sendDataPacketWithReceipt")->willReturnCallback(function(ClientboundPacket $packet, bool $immediate) use (&$receipts) : Promise{
+			self::assertTrue($immediate);
+			$this->sent[] = $packet;
+			/** @var Deferred<null> $deferred */
+			$deferred = new Deferred();
+			$receipts[] = $deferred;
+			return $deferred->promise;
+		});
+		$chunks = 10;
+		$handler = $this->handler($session, $chunks * 256 * 1024);
+		for($i = 0; $i < $chunks; $i++){
+			self::assertTrue($handler->handleResourcePackChunkRequest(ResourcePackChunkRequestPacket::create(self::PACK_ID, $i)));
+		}
+		$sentChunks = fn() : array => array_values(array_map(
+			fn(ResourcePackChunkDataPacket $packet) : int => $packet->chunkIndex,
+			array_filter($this->sent, fn(ClientboundPacket $packet) : bool => $packet instanceof ResourcePackChunkDataPacket)
+		));
+		self::assertSame([0, 1, 2, 3], $sentChunks());
+
+		array_shift($receipts)?->resolve(null);
+		self::assertSame([0, 1, 2, 3, 4], $sentChunks());
+
+		while(count($receipts) > 0){
+			array_shift($receipts)?->resolve(null);
+		}
+		self::assertSame([0, 1, 2, 3, 4, 5, 6, 7, 8, 9], $sentChunks());
 	}
 
 	public function testRejectsRepeatedMetadataRequests() : void{

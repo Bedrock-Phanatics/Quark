@@ -273,8 +273,10 @@ final class ChunkCacheTest extends TestCase{
 
 	public function testReceiptCallbackCanCancelAReadyChunkBeforeEnqueue() : void{
 		$sender = $this->createMock(NativeBatchPacketSender::class);
-		$sender->expects(self::once())->method("sendBatch")->with(NetworkSession::encodeBatch(["earlier packet"]), 0);
 		$session = $this->session($sender);
+		//a transport may answer the receipt while the batch is still being handed over
+		$sender->expects(self::once())->method("sendBatch")->with(NetworkSession::encodeBatch(["earlier packet"]), 0, 0)
+			->willReturnCallback(static fn(string $batch, int $offset, ?int $receiptId) => $session->handleAckReceiptsUpTo($receiptId ?? -1));
 		$receipt = new Deferred();
 		$receipt->promise->observe(static fn() => $session->stopUsingChunk(self::X, self::Z));
 		(new \ReflectionProperty(NetworkSession::class, "sendBuffer"))->setValue($session, ["earlier packet"]);

@@ -125,6 +125,33 @@ final class BedwireInterfaceTest extends TestCase{
 		self::assertSame(0, new \ReflectionProperty(BedwireInterface::class, "deferredBytes")->getValue($interface));
 	}
 
+	public function testReceiptsQueueBehindDeferredSends() : void{
+		$session = $this->createMock(NetworkSession::class);
+		$session->expects(self::never())->method("disconnectWithError");
+		$interface = $this->deferredInterface($session);
+		$defer = new \ReflectionMethod(BedwireInterface::class, "defer");
+		$defer->invoke($interface, self::SESSION, 4, function() : void{});
+		$interface->putBatch(self::SESSION, self::packets(2, 3), 0, 5);
+		/** @var array<int, list<mixed>> $queued */
+		$queued = new \ReflectionProperty(BedwireInterface::class, "deferred")->getValue($interface);
+		self::assertCount(3, $queued[self::SESSION]);
+	}
+
+	public function testReceiptEventsResolveTheSessionsReceipts() : void{
+		$session = $this->createMock(NetworkSession::class);
+		$session->expects(self::once())->method("handleAckReceiptsUpTo")->with(7);
+		new \ReflectionMethod(BedwireInterface::class, "dispatchEvents")->invoke($this->interface($session), $this->server, [BedwireServer::EVENT_RECEIPT, self::SESSION, 7]);
+	}
+
+	public function testOverloadDisconnectsNameTheirCause() : void{
+		$session = $this->createMock(NetworkSession::class);
+		$session->expects(self::once())->method("onClientDisconnect")->with("Too much network traffic (the client stopped reading until its send buffer filled)");
+		$interface = $this->interface($session);
+		//one fewer than the counter shows, as if a send buffer overload had just been counted
+		new \ReflectionProperty(BedwireInterface::class, "overloads")->setValue($interface, ["overload_send_buffer" => -1]);
+		new \ReflectionMethod(BedwireInterface::class, "dispatchEvents")->invoke($interface, $this->server, [BedwireServer::EVENT_DISCONNECT, self::SESSION, BedwireServer::REASON_OVERLOAD]);
+	}
+
 	private function deferredInterface(NetworkSession $session) : BedwireInterface{
 		$interface = $this->interface($session);
 		$server = $this->createMock(Server::class);

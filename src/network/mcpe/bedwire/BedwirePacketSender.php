@@ -37,12 +37,12 @@ final class BedwirePacketSender implements NativeBatchPacketSender{
 	){}
 
 	public function send(string $payload, bool $immediate, ?int $receiptId) : void{
-		$this->sendBatch($payload, 0);
+		$this->sendBatch($payload, 0, $receiptId);
 	}
 
-	public function sendBatch(string $batch, int $offset) : void{
+	public function sendBatch(string $batch, int $offset, ?int $receiptId = null) : void{
 		if(!$this->closed){
-			$this->interface->putBatch($this->sessionId, $batch, $offset);
+			$this->interface->putBatch($this->sessionId, $batch, $offset, $receiptId);
 		}
 	}
 

@@ -46,6 +46,7 @@ final class Server{
 	public const EVENT_PACKET = 3;
 	public const EVENT_LOGIN = 4;
 	public const EVENT_UNRELIABLE = 5;
+	public const EVENT_RECEIPT = 6;
 
 	public const REASON_REMOTE = 0;
 	public const REASON_SERVER = 1;
@@ -81,6 +82,8 @@ final class Server{
 	public function sendRawBatch(int $session, string $batch, int $offset = 0) : bool{}
 
 	public function sendUnreliable(int $session, string $payload) : bool{}
+
+	public function sendReceipt(int $session, int $receipt) : bool{}
 
 	public function eventSignal() : int{}
 

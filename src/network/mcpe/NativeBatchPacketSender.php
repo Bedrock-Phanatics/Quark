@@ -31,8 +31,11 @@ interface NativeBatchPacketSender extends PacketSender{
 
 	/**
 	 * Sends a batch body, each packet behind its varint length, starting $offset bytes into $batch.
+	 *
+	 * With a receipt ID, the sender later calls NetworkSession::handleAckReceiptsUpTo() with it, or a higher ID, once
+	 * the transport has taken the batch off its send buffer. IDs increase with every batch that carries one.
 	 */
-	public function sendBatch(string $batch, int $offset) : void;
+	public function sendBatch(string $batch, int $offset, ?int $receiptId = null) : void;
 
 	/**
 	 * Tells the transport that PHP verified the login, which it needs before the session may leave the login stage.

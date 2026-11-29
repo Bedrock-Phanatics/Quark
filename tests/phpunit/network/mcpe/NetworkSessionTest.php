@@ -81,7 +81,7 @@ final class NetworkSessionTest extends TestCase{
 	}
 
 	/**
-	 * @phpstan-param \Closure(NetworkSession, string) : void $onSend
+	 * @phpstan-param \Closure(NetworkSession, string, ?int) : void $onSend
 	 */
 	private function session(\Closure $onSend) : NetworkSession{
 		$session = new \ReflectionClass(NetworkSession::class)->newInstanceWithoutConstructor();
@@ -97,15 +97,15 @@ final class NetworkSessionTest extends TestCase{
 		$this->set($session, "packetBatchLimiter", new PacketRateLimiter("Packet Batches", 2, 100));
 		$this->set($session, "gamePacketLimiter", new PacketRateLimiter("Game Packets", 10000, 1));
 		$this->set($session, "sender", new class($session, $onSend) implements NativeBatchPacketSender{
-			/** @phpstan-param \Closure(NetworkSession, string) : void $onSend */
+			/** @phpstan-param \Closure(NetworkSession, string, ?int) : void $onSend */
 			public function __construct(private NetworkSession $session, private \Closure $onSend){}
 
 			public function send(string $payload, bool $immediate, ?int $receiptId) : void{
 				$this->sendBatch($payload, 0);
 			}
 
-			public function sendBatch(string $batch, int $offset) : void{
-				($this->onSend)($this->session, $batch);
+			public function sendBatch(string $batch, int $offset, ?int $receiptId = null) : void{
+				($this->onSend)($this->session, $batch, $receiptId);
 			}
 
 			public function acceptLogin(string $clientPublicKeyDer) : void{}
@@ -289,10 +289,25 @@ final class NetworkSessionTest extends TestCase{
 		self::assertSame([], $sent);
 	}
 
-	public function testReceiptResolvesOnceQueued() : void{
-		$session = $this->session(static function() : void{});
-		$receipt = $session->sendDataPacketWithReceipt(SetTimePacket::create(1), true);
-		self::assertTrue($receipt->isFulfilled());
+	public function testReceiptsWaitForTheTransportAndResolveCumulatively() : void{
+		$receiptIds = [];
+		$session = $this->session(static function(NetworkSession $session, string $batch, ?int $receiptId) use (&$receiptIds) : void{
+			$receiptIds[] = $receiptId;
+		});
+		$first = $session->sendDataPacketWithReceipt(SetTimePacket::create(1), true);
+		$session->sendDataPacket(SetTimePacket::create(2), true);
+		$second = $session->sendDataPacketWithReceipt(SetTimePacket::create(3), true);
+		$third = $session->sendDataPacketWithReceipt(SetTimePacket::create(4), true);
+		self::assertSame([0, null, 1, 2], $receiptIds);
+		self::assertTrue($first->isPending());
+
+		$session->handleAckReceiptsUpTo(1);
+		self::assertTrue($first->isFulfilled());
+		self::assertTrue($second->isFulfilled());
+		self::assertTrue($third->isPending());
+
+		$session->handleAckReceiptsUpTo(2);
+		self::assertTrue($third->isFulfilled());
 	}
 
 	public function testSyncAvailableCommandsSendsTheCurrentMapForThisPlayer() : void{

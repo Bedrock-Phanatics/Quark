@@ -151,7 +151,7 @@ namespace quark {
 		}
 
 		foreach([
-			"bedwire" => ["0.5.0", "0.6.0"],
+			"bedwire" => ["0.5.8", "0.6.0"],
 			"chunkutils2" => ["0.4.1", "0.5.0"],
 			"crypto" => ["0.3.1", "0.4.0"],
 			"encoding" => ["1.0.0", "1.1.0"],

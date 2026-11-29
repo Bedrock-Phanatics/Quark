@@ -60,10 +60,11 @@ class ResourcePacksPacketHandler extends PacketHandler{
 	private const PACK_CHUNK_SIZE = 256 * 1024; //256KB
 
 	/**
-	 * Larger values allow downloading more chunks at the same time, increasing download speed, but the client may choke
-	 * and cause the download speed to drop (due to ACKs taking too long to arrive).
+	 * Chunks sent but not yet confirmed by the transport. Each one waits for its receipt, so a slow client holds back
+	 * its own download instead of filling the send buffer, and memory stays at this many chunks per session. A few
+	 * keep the link busy while a receipt comes back.
 	 */
-	private const MAX_CONCURRENT_CHUNK_REQUESTS = 1;
+	private const MAX_CHUNKS_IN_FLIGHT = 4;
 
 	/**
 	 * All chemistry resource packs need to be listed here to get chemistry blocks to render
@@ -276,30 +277,30 @@ class ResourcePacksPacketHandler extends PacketHandler{
 	}
 
 	private function processChunkRequestQueue() : void{
-		if($this->activeRequests >= self::MAX_CONCURRENT_CHUNK_REQUESTS || $this->requestQueue->isEmpty()){
-			return;
-		}
-		/**
-		 * @var ResourcePack $pack
-		 * @var int          $chunkIndex
-		 */
-		[$pack, $chunkIndex] = $this->requestQueue->dequeue();
+		while($this->activeRequests < self::MAX_CHUNKS_IN_FLIGHT && !$this->requestQueue->isEmpty() && $this->session->isConnected()){
+			/**
+			 * @var ResourcePack $pack
+			 * @var int          $chunkIndex
+			 */
+			[$pack, $chunkIndex] = $this->requestQueue->dequeue();
 
-		$packId = $pack->getPackId();
-		$offset = $chunkIndex * self::PACK_CHUNK_SIZE;
-		$chunkData = $pack->getPackChunk($offset, self::PACK_CHUNK_SIZE);
-		$this->activeRequests++;
-		$this->session
-			->sendDataPacketWithReceipt(ResourcePackChunkDataPacket::create($packId, $chunkIndex, $offset, $chunkData))
-			->observe(
-				function() : void{
-					$this->activeRequests--;
-					$this->processChunkRequestQueue();
-				},
-				function() : void{
-					//this may have been cancelled by a disconnection - this will do nothing in that case
-					$this->disconnectWithError("Plugin interrupted sending of resource packs");
-				}
-			);
+			$packId = $pack->getPackId();
+			$offset = $chunkIndex * self::PACK_CHUNK_SIZE;
+			$chunkData = $pack->getPackChunk($offset, self::PACK_CHUNK_SIZE);
+			$this->activeRequests++;
+			//sent at once, since the chunk was only held back for the window
+			$this->session
+				->sendDataPacketWithReceipt(ResourcePackChunkDataPacket::create($packId, $chunkIndex, $offset, $chunkData), true)
+				->observe(
+					function() : void{
+						$this->activeRequests--;
+						$this->processChunkRequestQueue();
+					},
+					function() : void{
+						//this may have been cancelled by a disconnection - this will do nothing in that case
+						$this->disconnectWithError("Plugin interrupted sending of resource packs");
+					}
+				);
+		}
 	}
 }

@@ -53,6 +53,7 @@ use function array_slice;
 use function count;
 use function implode;
 use function intdiv;
+use function is_int;
 use function mb_strcut;
 use function spl_object_id;
 use function strlen;
@@ -73,7 +74,17 @@ final class BedwireInterface implements AdvancedNetworkInterface{
 	private const int MAX_DEFERRED_BYTES = 64 * 1024 * 1024;
 	private const int MAX_DEFERRED_TICKS = 100;
 
+	/** Statistics counting each cause of an overload disconnect, and what it means. */
+	private const array OVERLOAD_CAUSES = [
+		"overload_send_buffer" => "the client stopped reading until its send buffer filled",
+		"overload_packet_rate" => "the client sent too many packets",
+		"overload_byte_rate" => "the client sent too much data",
+		"overload_event_queue" => "the server fell behind reading packets",
+	];
+
 	private ?BedwireServer $bedwire = null;
+	/** @phpstan-var array<string, int> overload counts by cause, as of the last overload disconnect */
+	private array $overloads = [];
 
 	/** @var array<int, NetworkSession> */
 	private array $sessions = [];
@@ -132,6 +143,7 @@ final class BedwireInterface implements AdvancedNetworkInterface{
 		}
 		try{
 			$bedwire = $this->bedwire = new BedwireServer($this->ip, $this->port, $this->options);
+			$this->overloads = [];
 		}catch(BedwireException $e){
 			throw new NetworkInterfaceStartException("Failed to start Bedwire on $this->ip:$this->port: " . $e->getMessage(), 0, $e);
 		}catch(\ValueError|\TypeError $e){
@@ -312,13 +324,21 @@ final class BedwireInterface implements AdvancedNetworkInterface{
 					break;
 				case BedwireServer::EVENT_DISCONNECT:
 					unset($this->pendingDisconnects[$sessionId]);
-					$this->discardDeferred($sessionId);
+					$deferredBytes = $this->discardDeferred($sessionId);
+					/** @var int $data */
+					$cause = $data === BedwireServer::REASON_OVERLOAD ? $this->overloadCause($bedwire) : null;
 					$session = $this->sessions[$sessionId] ?? null;
 					if($session !== null){
 						unset($this->sessions[$sessionId], $this->sessionIds[spl_object_id($session)]);
-						/** @var int $data */
-						$session->onClientDisconnect(self::disconnectReason($data));
+						if($data === BedwireServer::REASON_OVERLOAD){
+							$session->getLogger()->debug("Bedwire overload: " . ($cause ?? "unknown cause") . ", $deferredBytes bytes still waiting in Quark's send queue");
+						}
+						$session->onClientDisconnect(self::disconnectReason($data, $cause));
 					}
+					break;
+				case BedwireServer::EVENT_RECEIPT:
+					/** @var int $data */
+					($this->sessions[$sessionId] ?? null)?->handleAckReceiptsUpTo($data);
 					break;
 			}
 		}
@@ -327,13 +347,32 @@ final class BedwireInterface implements AdvancedNetworkInterface{
 		}
 	}
 
-	private static function disconnectReason(int $reason) : Translatable|string{
+	/**
+	 * Names what tripped the overload disconnect just reported, from the counters that moved since the last one.
+	 */
+	private function overloadCause(BedwireServer $bedwire) : ?string{
+		$stats = $bedwire->getStatistics();
+		$causes = [];
+		foreach(self::OVERLOAD_CAUSES as $key => $description){
+			$count = $stats[$key] ?? null;
+			if(!is_int($count)){
+				continue;
+			}
+			if($count > ($this->overloads[$key] ?? 0)){
+				$causes[] = $description;
+			}
+			$this->overloads[$key] = $count;
+		}
+		return $causes !== [] ? implode(", ", $causes) : null;
+	}
+
+	private static function disconnectReason(int $reason, ?string $overloadCause = null) : Translatable|string{
 		return match($reason){
 			BedwireServer::REASON_REMOTE => KnownTranslationFactory::quark_disconnect_clientDisconnect(),
 			BedwireServer::REASON_PROTOCOL => KnownTranslationFactory::quark_disconnect_error_badPacket(),
 			BedwireServer::REASON_TIMEOUT => KnownTranslationFactory::quark_disconnect_error_timeout(),
 			BedwireServer::REASON_AUTHENTICATION => KnownTranslationFactory::quark_disconnect_error_authentication(),
-			BedwireServer::REASON_OVERLOAD => "Too much network traffic",
+			BedwireServer::REASON_OVERLOAD => "Too much network traffic" . ($overloadCause !== null ? " ($overloadCause)" : ""),
 			BedwireServer::REASON_SHUTDOWN => "Network shutting down",
 			default => "Disconnected by the server"
 		};
@@ -411,15 +450,35 @@ final class BedwireInterface implements AdvancedNetworkInterface{
 	/**
 	 * @internal
 	 */
-	public function putBatch(int $sessionId, string $batch, int $offset) : void{
-		if($this->bedwire === null || !isset($this->sessions[$sessionId])){
+	public function putBatch(int $sessionId, string $batch, int $offset, ?int $receiptId = null) : void{
+		$bedwire = $this->bedwire;
+		if($bedwire === null || !isset($this->sessions[$sessionId])){
 			return;
 		}
 		try{
-			$this->sendRawBatch($this->bedwire, $sessionId, $batch, $offset);
+			$this->sendRawBatch($bedwire, $sessionId, $batch, $offset);
 		}catch(\ValueError $e){
 			//a split batch may already have dropped the session when its queue overflowed
 			($this->sessions[$sessionId] ?? null)?->disconnectWithError("Failed to send packet: " . $e->getMessage());
+			return;
+		}
+		if($receiptId !== null && isset($this->sessions[$sessionId])){
+			$this->sendReceipt($bedwire, $sessionId, $receiptId);
+		}
+	}
+
+	/**
+	 * Queues a receipt behind the session's earlier sends, deferred ones included, so it is answered after them.
+	 */
+	private function sendReceipt(BedwireServer $bedwire, int $sessionId, int $receiptId) : void{
+		if(isset($this->deferred[$sessionId])){
+			$this->defer($sessionId, 8, fn() => $this->sendReceipt($bedwire, $sessionId, $receiptId));
+			return;
+		}
+		try{
+			$bedwire->sendReceipt($sessionId, $receiptId);
+		}catch(BackpressureException){
+			$this->defer($sessionId, 8, fn() => $this->sendReceipt($bedwire, $sessionId, $receiptId));
 		}
 	}
 
@@ -569,11 +628,17 @@ final class BedwireInterface implements AdvancedNetworkInterface{
 		}
 	}
 
-	private function discardDeferred(int $sessionId) : void{
+	/**
+	 * @return int the bytes the session's deferred sends held
+	 */
+	private function discardDeferred(int $sessionId) : int{
+		$discarded = 0;
 		foreach($this->deferred[$sessionId] ?? [] as [$bytes]){
-			$this->deferredBytes -= $bytes;
+			$discarded += $bytes;
 		}
+		$this->deferredBytes -= $discarded;
 		unset($this->deferred[$sessionId], $this->deferredSince[$sessionId]);
+		return $discarded;
 	}
 
 	/**
