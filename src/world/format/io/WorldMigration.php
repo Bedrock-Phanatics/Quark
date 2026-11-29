@@ -50,10 +50,14 @@ use function mkdir;
 use function phpversion;
 use function preg_match;
 use function random_bytes;
+use function readlink;
+use function realpath;
 use function rename;
 use function round;
 use function rtrim;
 use function scandir;
+use function str_starts_with;
+use function substr;
 use function version_compare;
 use const SCANDIR_SORT_NONE;
 
@@ -74,8 +78,8 @@ final class WorldMigration{
 	public const ZIGRITEDB = "zigritedb";
 
 	/** Hidden folders a conversion leaves next to the world, including the native converter's own partial output. */
-	public const STAGING_PATTERN = '/^\..+\.converting-[0-9a-f]{8}(?:\.zigrite-partial)?$/D';
-	private const ORIGINAL_PATTERN = '/^\.(.+)\.original-[0-9a-f]{8}$/D';
+	public const STAGING_PATTERN = '/^\..+\.converting-[0-9a-f]{8}(?:\.zigrite-partial)?$/sD';
+	private const ORIGINAL_PATTERN = '/^\.(.+)\.original-([0-9a-f]{8})$/sD';
 
 	private const STATUS_NEEDS_MIGRATION = 16;
 
@@ -133,6 +137,16 @@ final class WorldMigration{
 		if(is_link($path)){
 			throw new \RuntimeException("$path is a symlink. Convert the world in the folder it points to.");
 		}
+		$sourcePath = realpath($path);
+		$backupParent = Path::canonicalize($backupDir);
+		$backupPath = realpath($backupParent);
+		while($backupPath === false && ($parent = dirname($backupParent)) !== $backupParent){
+			$backupParent = $parent;
+			$backupPath = realpath($backupParent);
+		}
+		if($sourcePath !== false && $backupPath !== false && str_starts_with($backupPath . "/", $sourcePath . "/")){
+			throw new \InvalidArgumentException("World backups must be outside the world being converted");
+		}
 		$from = self::detectFormat($path);
 		if($from === null){
 			throw new \RuntimeException("$path is not a LevelDB or ZigriteDB world");
@@ -143,6 +157,9 @@ final class WorldMigration{
 		$formatMigration = $from === self::ZIGRITEDB && $format === self::ZIGRITEDB;
 		if($from === $format && !($formatMigration && self::needsFormatMigration($path))){
 			throw new \RuntimeException("$path is already a $format world");
+		}
+		if($from === self::LEVELDB){
+			self::checkLocalLevelDBLock($path);
 		}
 
 		$parent = dirname($path);
@@ -240,9 +257,13 @@ final class WorldMigration{
 				$done[] = @rename($original, $world) ?
 					"Restored world $world, its conversion was interrupted before it finished" :
 					"Could not restore world $world from $original after an interrupted conversion, move it back by hand";
+			}elseif(is_link($world) || self::detectFormat($world) === null){
+				$done[] = "Could not restore world $world because the destination is occupied. The original is at $original";
 			}else{
 				$backup = self::moveToBackups($original, $matches[1], self::detectFormat($original) ?? "unknown", $backupDir);
-				$done[] = "Finished converting world $world, its original is at $backup";
+				$done[] = $backup === $original ?
+					"Could not archive the original for $world. It remains at $original" :
+					"Finished converting world $world, its original is at $backup";
 			}
 		}
 		if($done !== []){
@@ -263,6 +284,20 @@ final class WorldMigration{
 			}
 		}
 		return false;
+	}
+
+	private static function checkLocalLevelDBLock(string $path) : void{
+		$lock = realpath(Path::join($path, "db", "LOCK"));
+		if($lock === false){
+			return;
+		}
+		// Closing a competing LOCK descriptor releases this process's POSIX locks, even when acquiring the lock failed.
+		$descriptors = @scandir("/proc/self/fd", SCANDIR_SORT_NONE);
+		foreach($descriptors === false ? [] : $descriptors as $descriptor){
+			if(@readlink("/proc/self/fd/$descriptor") === $lock){
+				throw new \RuntimeException("Cannot import $path: the LevelDB database is open in this process");
+			}
+		}
 	}
 
 	/**
@@ -287,7 +322,10 @@ final class WorldMigration{
 		}
 		$beside = self::unusedPath(Path::join(dirname($original), ".$name.$suffix-backup"));
 		if(!@rename($original, $beside)){
-			return $original;
+			$beside = self::unusedPath(Path::join(dirname($original), ".$name.backup-" . substr($original, -8)));
+			if(!@rename($original, $beside)){
+				return $original;
+			}
 		}
 		self::syncDirectory(dirname($original));
 		return $beside;
@@ -329,15 +367,15 @@ final class WorldMigration{
 				continue;
 			}
 			$target = Path::join($destination, $name);
-			if(file_exists($target) || is_link($target)){
-				throw new \RuntimeException("Cannot preserve $name because it also exists in the exported world");
-			}
 			if($entry->isDir()){
-				if(!mkdir($target)){
-					throw new \RuntimeException("Could not create $target");
+				if(is_link($target) || (!is_dir($target) && (file_exists($target) || !mkdir($target)))){
+					throw new \RuntimeException("Could not preserve directory $target");
 				}
 				$files += self::copyExportExtras($entry->getPathname(), $target, false);
 			}else{
+				if(file_exists($target) || is_link($target)){
+					throw new \RuntimeException("Cannot preserve $name because it also exists in the exported world");
+				}
 				$sourcePath = $entry->getPathname();
 				if(!copy($sourcePath, $target) || ($hash = hash_file("sha256", $sourcePath)) === false || $hash !== hash_file("sha256", $target)){
 					throw new \RuntimeException("Could not copy and verify $sourcePath");

@@ -69,22 +69,24 @@ class FormatConverter{
 	}
 
 	public function execute() : void{
-		$new = $this->generateNew();
 		try{
-			$this->populateLevelData($new->getWorldData());
-			if($this->oldProvider instanceof MetadataWorldProvider && ($record = $this->oldProvider->loadWorldMetadata()) !== null){
-				if(!$new instanceof MetadataWorldProvider){
-					throw new \RuntimeException("The new world format can't store world metadata");
+			$path = $this->oldProvider->getPath();
+			$new = $this->generateNew();
+			try{
+				$this->populateLevelData($new->getWorldData());
+				if($this->oldProvider instanceof MetadataWorldProvider && ($record = $this->oldProvider->loadWorldMetadata()) !== null){
+					if(!$new instanceof MetadataWorldProvider){
+						throw new \RuntimeException("The new world format can't store world metadata");
+					}
+					$new->saveWorldMetadata($record);
 				}
-				$new->saveWorldMetadata($record);
+				$this->convertTerrain($new);
+			}finally{
+				$new->close();
 			}
-			$this->convertTerrain($new);
 		}finally{
-			$new->close();
+			$this->oldProvider->close();
 		}
-
-		$path = $this->oldProvider->getPath();
-		$this->oldProvider->close();
 
 		$this->logger->info("Backing up pre-conversion world to " . $this->backupPath);
 		if(!@rename($path, $this->backupPath)){

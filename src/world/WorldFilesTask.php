@@ -50,14 +50,17 @@ final class WorldFilesTask extends AsyncTask{
 	public function __construct(
 		private string $source,
 		private ?string $copyTarget,
-		Deferred $deferred
+		Deferred $deferred,
+		private bool $alreadyHidden = false
 	){
 		$this->storeLocal(self::TLS_KEY_DEFERRED, $deferred);
 	}
 
 	public function onRun() : void{
 		try{
-			if($this->copyTarget === null){
+			if($this->alreadyHidden){
+				Filesystem::recursiveUnlink($this->source);
+			}elseif($this->copyTarget === null){
 				$trash = self::hiddenSibling($this->source, "deleting");
 				if(!@rename(rtrim($this->source, "/\\"), $trash)){
 					throw new \RuntimeException("Failed to move " . $this->source . " aside for deletion");
@@ -109,10 +112,14 @@ final class WorldFilesTask extends AsyncTask{
 		/** @phpstan-var Deferred<null> $deferred */
 		$deferred = $this->fetchLocal(self::TLS_KEY_DEFERRED);
 		$error = $this->getResult();
-		if(is_string($error)){
-			$deferred->reject(new \RuntimeException($error));
-		}else{
-			$deferred->resolve(null);
+		try{
+			if(is_string($error)){
+				$deferred->reject(new \RuntimeException($error));
+			}else{
+				$deferred->resolve(null);
+			}
+		}catch(\Throwable $e){
+			\GlobalLogger::get()->logException($e);
 		}
 	}
 }

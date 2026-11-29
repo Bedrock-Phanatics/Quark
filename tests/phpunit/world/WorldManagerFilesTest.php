@@ -81,6 +81,7 @@ final class WorldManagerFilesTest extends TestCase{
 		$server = $this->createMock(Server::class);
 		$server->method("isRunning")->willReturn(true);
 		$server->method("getAsyncPool")->willReturn($pool);
+		$server->method("getWorldFilePool")->willReturn($pool);
 		$server->method("getLanguage")->willReturn(new Language("eng"));
 		$server->method("getViewDistance")->willReturn(8);
 		$configPath = tempnam(sys_get_temp_dir(), "quark-world-config-");
@@ -332,7 +333,11 @@ final class WorldManagerFilesTest extends TestCase{
 	public function testCopyRefusesExistingOrMissingWorlds() : void{
 		$this->makeWorld("a");
 		$this->makeWorld("b");
-		foreach([["a", "b"], ["missing", "c"], ["a", "../c"], ["a", "a"], ["a", "a/inside"]] as [$from, $to]){
+		$cases = [["a", "b"], ["missing", "c"], ["a", "../c"], ["a", "a"], ["a", "a/inside"]];
+		if(@symlink(Path::join($this->root, "a"), Path::join($this->root, "alias"))){
+			$cases[] = ["a", "alias/inside"];
+		}
+		foreach($cases as [$from, $to]){
 			try{
 				$this->manager->copyWorld($from, $to);
 				self::fail("Copied $from to $to");
@@ -340,6 +345,26 @@ final class WorldManagerFilesTest extends TestCase{
 			}
 		}
 		self::assertSame([], $this->tasks);
+	}
+
+	public function testUnloadKeepsWorldFilesReservedUntilTheProviderCloses() : void{
+		$this->makeWorld("unloading");
+		self::assertTrue($this->manager->loadWorld("unloading"));
+		$world = $this->manager->getWorldByName("unloading") ?? self::fail("Missing world");
+		$blocked = false;
+		$world->addOnUnloadCallback(function() use (&$blocked) : void{
+			try{
+				$this->manager->deleteWorld("unloading");
+			}catch(\InvalidArgumentException){
+				$blocked = true;
+			}
+		});
+		self::assertTrue($this->manager->unloadWorld($world));
+		self::assertTrue($blocked);
+		self::assertSame([], $this->tasks);
+		$delete = $this->manager->deleteWorld("unloading");
+		$this->runTasks();
+		self::assertTrue($delete->isFulfilled());
 	}
 
 	public function testDeleteLeavesLinkedFilesAlone() : void{

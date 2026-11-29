@@ -41,6 +41,7 @@ use function get_class;
 use function hrtime;
 use function spl_object_id;
 use function time;
+use function usleep;
 use const PHP_INT_MAX;
 
 /**
@@ -333,12 +334,10 @@ class AsyncPool{
 		return $ret;
 	}
 
-	/**
-	 * Cancels all pending tasks and shuts down all the workers in the pool.
-	 */
+	/** Drains pending tasks and shuts down the workers. */
 	public function shutdown() : void{
 		while($this->collectTasks()){
-			//NOOP
+			usleep(1000);
 		}
 
 		foreach($this->workers as $worker){

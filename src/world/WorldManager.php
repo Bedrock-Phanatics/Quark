@@ -67,6 +67,7 @@ use function microtime;
 use function preg_match;
 use function realpath;
 use function round;
+use function rtrim;
 use function scandir;
 use function sort;
 use function sprintf;
@@ -213,8 +214,9 @@ class WorldManager{
 		$sourcePath = $this->checkUnloadedWorld($source);
 		if(
 			!$this->isValidWorldName($target) || $this->isNameInUse($target, true) ||
-			str_starts_with(strtolower($target) . "/", strtolower($source) . "/") ||
-			file_exists($targetPath = $this->getWorldPath($target)) || WorldMigration::hasInterruptedOriginal($targetPath)
+			file_exists($targetPath = $this->getWorldPath($target)) || is_link(rtrim($targetPath, "/")) ||
+			str_starts_with($this->resolvedPath($targetPath) . "/", $this->resolvedPath($sourcePath) . "/") ||
+			$this->hasInterruptedConversion($target)
 		){
 			throw new \InvalidArgumentException("Cannot copy world \"$source\" to \"$target\": the target is invalid, in use or already exists");
 		}
@@ -257,6 +259,9 @@ class WorldManager{
 	 */
 	public function deleteWorld(string $name) : Promise{
 		$path = $this->checkUnloadedWorld($name);
+		if(WorldMigration::hasInterruptedOriginal($path)){
+			throw new \InvalidArgumentException("Recover the original for world \"$name\" before deleting it");
+		}
 		/** @phpstan-var Deferred<null> $deferred */
 		$deferred = new Deferred();
 		return $this->runReserved([$name], "delete world \"$name\"", new WorldFilesTask($path, null, $deferred), $deferred);
@@ -304,6 +309,7 @@ class WorldManager{
 
 	/** @phpstan-return Promise<array<string, int|string>> */
 	private function submitConversion(string $name, string $path, string $format) : Promise{
+		$this->checkMigrationLocation($name, $path);
 		/** @phpstan-var Deferred<array<string, int|string>> $deferred */
 		$deferred = new Deferred();
 		return $this->runReserved([$name], "convert world \"$name\"", new WorldConvertTask($path, $format, $this->getMigrationBackupPath(), $deferred), $deferred);
@@ -330,6 +336,9 @@ class WorldManager{
 	 * @throws \LogicException if a world file operation is running
 	 */
 	public function removeInterruptedWorldFiles() : int{
+		if(!$this->server->isRunning()){
+			throw new \LogicException("Cannot clean up interrupted world files during shutdown");
+		}
 		if($this->busyNames !== [] || $this->pendingLoads !== []){
 			throw new \LogicException("Cannot clean up interrupted world files while a world file operation is running");
 		}
@@ -339,7 +348,7 @@ class WorldManager{
 			/** @phpstan-var Deferred<null> $deferred */
 			$deferred = new Deferred();
 			$deferred->promise->observe(null, fn(\Throwable $e) => $this->server->getLogger()->warning("Failed to remove interrupted world files in $path: " . $e->getMessage()));
-			$this->server->getAsyncPool()->submitTask(new WorldFilesTask($path, null, $deferred));
+			$this->server->getWorldFilePool()->submitTask(new WorldFilesTask($path, null, $deferred, alreadyHidden: true));
 		}
 		if(count($found) > 0){
 			$this->server->getLogger()->info("Removing " . count($found) . " folder(s) left by interrupted world copies, deletes or conversions");
@@ -361,7 +370,7 @@ class WorldManager{
 			if($entry === "." || $entry === ".." || is_link($path = Path::join($dir, $entry)) || !is_dir($path)){
 				continue;
 			}
-			if(preg_match('/^\..+\.(?:copying|deleting)-[0-9a-f]{8}$/D', $entry) === 1 || preg_match(WorldMigration::STAGING_PATTERN, $entry) === 1){
+			if(preg_match('/^\..+\.(?:copying|deleting)-[0-9a-f]{8}$/sD', $entry) === 1 || preg_match(WorldMigration::STAGING_PATTERN, $entry) === 1){
 				$found[] = $path;
 			}elseif($this->isValidWorldName($prefix . $entry) && count($this->providerManager->getMatchingProviders($path . "/")) === 0){
 				//staging folders sit next to their world, so only folders that are not worlds themselves can hold more
@@ -381,6 +390,26 @@ class WorldManager{
 			throw new \InvalidArgumentException("World \"$name\" does not exist");
 		}
 		return $this->getWorldPath($name);
+	}
+
+	private function hasInterruptedConversion(string $name) : bool{
+		for(; $name !== "."; $name = dirname($name)){
+			if(WorldMigration::hasInterruptedOriginal($this->getWorldPath($name))){
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private function checkMigrationLocation(string $name, string $path) : void{
+		if(WorldMigration::hasInterruptedOriginal($path)){
+			throw new \InvalidArgumentException("Recover the original for world \"$name\" before converting it again");
+		}
+		for($parent = dirname($name); $parent !== "."; $parent = dirname($parent)){
+			if(is_link(rtrim($this->getWorldPath($parent), "/")) || $this->isWorldGenerated($parent)){
+				throw new \InvalidArgumentException("World \"$name\" must be outside linked folders and other worlds to be converted");
+			}
+		}
 	}
 
 	/** Resolve existing ancestors as copy and generation targets may not exist yet. */
@@ -437,10 +466,13 @@ class WorldManager{
 	 * @phpstan-return Promise<TValue>
 	 */
 	private function runReserved(array $names, string $description, AsyncTask $task, Deferred $deferred, ?\Closure $onSuccess = null) : Promise{
+		if(!$this->server->isRunning()){
+			throw new \LogicException("Cannot $description during shutdown");
+		}
 		$id = $this->nextBusyId++;
 		$this->busyNames[$id] = $names;
 		try{
-			$this->server->getAsyncPool()->submitTask($task);
+			$this->server->getWorldFilePool()->submitTask($task);
 		}catch(\Throwable $e){
 			unset($this->busyNames[$id]);
 			throw $e;
@@ -508,9 +540,15 @@ class WorldManager{
 		if($world === $this->defaultWorld){
 			$this->defaultWorld = null;
 		}
-		unset($this->worlds[$world->getId()], $this->worldsByName[$world->getFolderName()]);
-
-		$world->onUnload();
+		$id = $this->nextBusyId++;
+		$name = $world->getFolderName();
+		$this->busyNames[$id] = [$name];
+		unset($this->worlds[$world->getId()], $this->worldsByName[$name]);
+		try{
+			$world->onUnload();
+		}finally{
+			unset($this->busyNames[$id]);
+		}
 		return true;
 	}
 
@@ -580,21 +618,35 @@ class WorldManager{
 			return $this->convertBeforeStartupLoad($name, $path, $target, $autoUpgrade);
 		}
 
-		$load = $this->submitConversion($name, $path, $target)->then(
+		/** @phpstan-var Deferred<bool> $load */
+		$load = new Deferred();
+		$this->pendingLoads[$name] = $load->promise;
+		$load->promise->observe(null, fn(\Throwable $e) => $this->server->getLogger()->error($e->getMessage()));
+		try{
+			$this->logConversionStart($name, $target);
+			$conversion = $this->submitConversion($name, $path, $target);
+		}catch(\Throwable $e){
+			unset($this->pendingLoads[$name]);
+			$load->reject($e);
+			return $load->promise;
+		}
+		$conversion->then(
 			function(array $result) use ($name, $path, $target, $autoUpgrade) : bool{
 				clearstatcache(true);
 				$this->logConversionComplete($name, $target, (string) $result["backup"]);
 				return $this->openConvertedWorld($name, $path, $autoUpgrade);
 			}
-		)->finally(function() use ($name) : void{
-			unset($this->pendingLoads[$name]);
-		});
-		$load->observe(null, fn(\Throwable $e) => $this->server->getLogger()->error($e->getMessage()));
-		if($load->isPending()){
-			$this->pendingLoads[$name] = $load;
-		}
-		$this->logConversionStart($name, $target);
-		return $load;
+		)->observe(
+			function(bool $loaded) use ($name, $load) : void{
+				unset($this->pendingLoads[$name]);
+				$load->resolve($loaded);
+			},
+			function(\Throwable $e) use ($name, $load) : void{
+				unset($this->pendingLoads[$name]);
+				$load->reject($e);
+			}
+		);
+		return $load->promise;
 	}
 
 	/** @deprecated Startup loads now handle migration directly. */
@@ -620,8 +672,9 @@ class WorldManager{
 		try{
 			$this->logConversionStart($name, $target);
 			try{
+				$this->checkMigrationLocation($name, $path);
 				$result = WorldMigration::convert($path, $target, $this->getMigrationBackupPath());
-			}catch(\RuntimeException $e){
+			}catch(\RuntimeException | \InvalidArgumentException $e){
 				if(!$this->isWorldGenerated($name)){
 					// Do not let startup generate over a world whose original needs to be restored.
 					throw $e;
@@ -697,65 +750,70 @@ class WorldManager{
 			return false;
 		}
 
-		$generatorEntry = GeneratorManager::getInstance()->getGenerator($provider->getWorldData()->getGenerator());
-		if($generatorEntry === null){
-			$this->server->getLogger()->error($this->server->getLanguage()->translate(KnownTranslationFactory::quark_level_loadError(
-				$name,
-				KnownTranslationFactory::quark_level_unknownGenerator($provider->getWorldData()->getGenerator())
-			)));
-			$provider->close();
-			return false;
-		}
+		$ownsProvider = true;
 		try{
-			$generatorEntry->validateGeneratorOptions($provider->getWorldData()->getGeneratorOptions());
-		}catch(InvalidGeneratorOptionsException $e){
-			$this->server->getLogger()->error($this->server->getLanguage()->translate(KnownTranslationFactory::quark_level_loadError(
-				$name,
-				KnownTranslationFactory::quark_level_invalidGeneratorOptions(
-					$provider->getWorldData()->getGeneratorOptions(),
-					$provider->getWorldData()->getGenerator(),
-					$e->getMessage()
-				)
-			)));
-			$provider->close();
-			return false;
-		}
-		$dimension = $provider->getWorldData()->getDimension();
-		if(DimensionRegistry::getInstance()->get($dimension) === null){
-			$this->server->getLogger()->error($this->server->getLanguage()->translate(KnownTranslationFactory::quark_level_loadError(
-				$name,
-				"Unknown dimension \"$dimension\", it must be registered by a plugin before the world loads"
-			)));
-			$provider->close();
-			return false;
-		}
-		if(!($provider instanceof WritableWorldProvider)){
-			if(!$autoUpgrade){
-				$provider->close();
-				throw new UnsupportedWorldFormatException("World \"$name\" is in an unsupported format and needs to be upgraded");
+			$generatorEntry = GeneratorManager::getInstance()->getGenerator($provider->getWorldData()->getGenerator());
+			if($generatorEntry === null){
+				$this->server->getLogger()->error($this->server->getLanguage()->translate(KnownTranslationFactory::quark_level_loadError(
+					$name,
+					KnownTranslationFactory::quark_level_unknownGenerator($provider->getWorldData()->getGenerator())
+				)));
+				return false;
 			}
-			$this->server->getLogger()->notice($this->server->getLanguage()->translate(KnownTranslationFactory::quark_level_conversion_start($name)));
+			try{
+				$generatorEntry->validateGeneratorOptions($provider->getWorldData()->getGeneratorOptions());
+			}catch(InvalidGeneratorOptionsException $e){
+				$this->server->getLogger()->error($this->server->getLanguage()->translate(KnownTranslationFactory::quark_level_loadError(
+					$name,
+					KnownTranslationFactory::quark_level_invalidGeneratorOptions(
+						$provider->getWorldData()->getGeneratorOptions(),
+						$provider->getWorldData()->getGenerator(),
+						$e->getMessage()
+					)
+				)));
+				return false;
+			}
+			$dimension = $provider->getWorldData()->getDimension();
+			if(DimensionRegistry::getInstance()->get($dimension) === null){
+				$this->server->getLogger()->error($this->server->getLanguage()->translate(KnownTranslationFactory::quark_level_loadError(
+					$name,
+					"Unknown dimension \"$dimension\", it must be registered by a plugin before the world loads"
+				)));
+				return false;
+			}
+			if(!($provider instanceof WritableWorldProvider)){
+				if(!$autoUpgrade){
+					throw new UnsupportedWorldFormatException("World \"$name\" is in an unsupported format and needs to be upgraded");
+				}
+				$this->server->getLogger()->notice($this->server->getLanguage()->translate(KnownTranslationFactory::quark_level_conversion_start($name)));
 
-			$providerClass = $this->providerManager->getDefault();
-			$converter = new FormatConverter($provider, $providerClass, Path::join($this->server->getFilesystemPaths()->backups(), "worlds"), $this->server->getLogger());
-			$converter->execute();
-			$provider = $providerClass->fromPath($path, new \quark\log\SourceLogger($this->server->getLogger(), "World Provider: $name"));
+				$providerClass = $this->providerManager->getDefault();
+				$converter = new FormatConverter($provider, $providerClass, Path::join($this->server->getFilesystemPaths()->backups(), "worlds"), $this->server->getLogger());
+				$ownsProvider = false;
+				$converter->execute();
+				$provider = $providerClass->fromPath($path, new \quark\log\SourceLogger($this->server->getLogger(), "World Provider: $name"));
+				$ownsProvider = true;
 
-			$this->server->getLogger()->notice($this->server->getLanguage()->translate(KnownTranslationFactory::quark_level_conversion_finish($name, $converter->getBackupPath())));
-		}
+				$this->server->getLogger()->notice($this->server->getLanguage()->translate(KnownTranslationFactory::quark_level_conversion_finish($name, $converter->getBackupPath())));
+			}
 
-		try{
 			$world = new World($this->server, $name, $provider, $this->server->getAsyncPool());
-		}catch(\Throwable $e){
-			$provider->close();
-			throw $e;
+			$ownsProvider = false;
+		}finally{
+			if($ownsProvider){
+				$provider->close();
+			}
 		}
 
 		$this->worlds[$world->getId()] = $world;
 		$this->worldsByName[$name] = $world;
 		$world->setAutoSave($this->autoSave);
 
-		(new WorldLoadEvent($world))->call();
+		try{
+			(new WorldLoadEvent($world))->call();
+		}catch(\Throwable $e){
+			$this->server->getLogger()->logException($e);
+		}
 
 		return $this->isWorldLoaded($name);
 	}
@@ -770,7 +828,7 @@ class WorldManager{
 			return false;
 		}
 		$path = $this->getWorldPath($name);
-		if(WorldMigration::hasInterruptedOriginal($path)){
+		if($this->hasInterruptedConversion($name)){
 			return false;
 		}
 

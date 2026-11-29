@@ -62,11 +62,15 @@ final class WorldConvertTask extends AsyncTask{
 		/** @phpstan-var Deferred<array<string, int|string>> $deferred */
 		$deferred = $this->fetchLocal(self::TLS_KEY_DEFERRED);
 		$result = $this->getResult();
-		if(is_array($result)){
-			/** @phpstan-var array<string, int|string> $result */
-			$deferred->resolve($result);
-		}else{
-			$deferred->reject(new \RuntimeException(is_string($result) ? $result : "World conversion failed"));
+		try{
+			if(is_array($result)){
+				/** @phpstan-var array<string, int|string> $result */
+				$deferred->resolve($result);
+			}else{
+				$deferred->reject(new \RuntimeException(is_string($result) ? $result : "World conversion failed"));
+			}
+		}catch(\Throwable $e){
+			\GlobalLogger::get()->logException($e);
 		}
 	}
 }

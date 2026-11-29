@@ -28,8 +28,14 @@ use pocketmine\nbt\tag\CompoundTag;
 use pocketmine\nbt\tag\ListTag;
 use pocketmine\nbt\tag\StringTag;
 use quark\block\VanillaBlocks;
+use quark\event\EventPriority;
+use quark\event\HandlerListManager;
+use quark\event\RegisteredListener;
+use quark\event\world\WorldLoadEvent;
 use quark\FilesystemPaths;
 use quark\lang\Language;
+use quark\plugin\Plugin;
+use quark\pulse\Pulse;
 use quark\scheduler\AsyncPool;
 use quark\scheduler\AsyncTask;
 use quark\Server;
@@ -202,6 +208,8 @@ final class WorldMigrationTest extends TestCase{
 
 	public function testRoundTripKeepsEveryRecordAndFile() : void{
 		$levelDat = file_get_contents(Path::join($this->world, "level.dat"));
+		mkdir(Path::join($this->world, "pluginData"));
+		file_put_contents(Path::join($this->world, "pluginData/a"), "from LevelDB");
 		$result = WorldMigration::convert($this->world, WorldMigration::ZIGRITEDB, $this->backups);
 		self::assertSame(WorldMigration::LEVELDB, $result["from"]);
 		self::assertSame(count($this->records), $result["chunk_records"] + $result["other_records"]);
@@ -213,9 +221,13 @@ final class WorldMigrationTest extends TestCase{
 		self::assertGreaterThan(0, WorldMigration::verify($this->world)["regions"]);
 
 		file_put_contents(Path::join($this->world, "plugin.dat"), "opaque\x00file");
+		mkdir(Path::join($this->world, "pluginData"));
+		file_put_contents(Path::join($this->world, "pluginData/b"), "from ZigriteDB");
 		$back = WorldMigration::convert($this->world, WorldMigration::LEVELDB, $this->backups);
 		self::assertSame(WorldMigration::ZIGRITEDB, $back["from"]);
 		self::assertSame("opaque\x00file", file_get_contents(Path::join($this->world, "plugin.dat")));
+		self::assertSame("from LevelDB", file_get_contents(Path::join($this->world, "pluginData/a")));
+		self::assertSame("from ZigriteDB", file_get_contents(Path::join($this->world, "pluginData/b")));
 		self::assertSame(WorldMigration::LEVELDB, WorldMigration::detectFormat($this->world));
 		self::assertSame($this->records, self::records($this->world));
 		self::assertSame($levelDat, file_get_contents(Path::join($this->world, "level.dat")));
@@ -324,10 +336,14 @@ final class WorldMigrationTest extends TestCase{
 	public function testWorldOpenElsewhereIsRefused() : void{
 		$provider = new LevelDB($this->world, self::logger());
 		try{
-			WorldMigration::convert($this->world, WorldMigration::ZIGRITEDB, $this->backups);
-			self::fail("A world in use was converted");
-		}catch(\RuntimeException $e){
-			self::assertStringContainsString("open in another program", $e->getMessage());
+			for($attempt = 0; $attempt < 2; ++$attempt){
+				try{
+					WorldMigration::convert($this->world, WorldMigration::ZIGRITEDB, $this->backups);
+					self::fail("A world in use was converted");
+				}catch(\RuntimeException $e){
+					self::assertStringContainsString("LevelDB database is open", $e->getMessage());
+				}
+			}
 		}finally{
 			$provider->close();
 		}
@@ -349,6 +365,12 @@ final class WorldMigrationTest extends TestCase{
 				self::assertStringContainsString($message, $e->getMessage());
 			}
 		}
+		try{
+			WorldMigration::convert($this->world, WorldMigration::ZIGRITEDB, Path::join($this->world, "plugin/backups"));
+			self::fail("A backup inside the source was accepted");
+		}catch(\InvalidArgumentException $e){
+			self::assertStringContainsString("World backups must be outside", $e->getMessage());
+		}
 		$this->expectException(\RuntimeException::class);
 		WorldMigration::verify($this->world);
 	}
@@ -361,6 +383,19 @@ final class WorldMigrationTest extends TestCase{
 		}catch(\RuntimeException $e){
 			self::assertStringContainsString("$inner is a world inside", $e->getMessage());
 		}
+		$manager = $this->manager();
+		$external = Path::join($this->root, "external");
+		LevelDB::generate(Path::join($external, "arena"), "Arena", WorldCreationOptions::create());
+		symlink($external, Path::join($this->worlds, "linked"));
+		foreach(["world/maps/arena", "linked/arena"] as $name){
+			try{
+				$manager->convertWorld($name, WorldMigration::ZIGRITEDB);
+				self::fail("Conversion queued in a folder startup recovery skips");
+			}catch(\InvalidArgumentException $e){
+				self::assertStringContainsString("outside linked folders and other worlds", $e->getMessage());
+			}
+		}
+		self::assertSame([], $this->tasks);
 		self::assertSame(WorldMigration::LEVELDB, WorldMigration::detectFormat($this->world));
 		self::assertSame([], $this->hiddenLeftovers());
 	}
@@ -375,6 +410,25 @@ final class WorldMigrationTest extends TestCase{
 		Filesystem::recursiveUnlink($this->world);
 		self::assertSame([], WorldMigration::recover($this->worlds, $blocked));
 		self::assertFalse(is_dir($this->world));
+	}
+
+	public function testLongWorldNamesLeavePermanentBackupsAndCleanUpPartialOutput() : void{
+		$name = str_repeat("x", 216) . "\ny";
+		$world = Path::join($this->worlds, $name);
+		$partial = Path::join($this->worlds, ".$name.converting-12345678.zigrite-partial");
+		ZigriteDB::generate($world, "Long name", WorldCreationOptions::create());
+		mkdir($partial);
+		$manager = $this->manager();
+		self::assertSame(1, $manager->removeInterruptedWorldFiles());
+		$this->runTasks();
+		self::assertFalse(is_dir($partial));
+
+		file_put_contents($blocked = Path::join($this->root, "not-a-folder"), "");
+		$backup = WorldMigration::convert($world, WorldMigration::LEVELDB, $blocked)["backup"];
+		self::assertTrue(ZigriteDB::isValid($backup));
+		Filesystem::recursiveUnlink($world);
+		self::assertSame([], WorldMigration::recover($this->worlds, $blocked));
+		self::assertFalse(is_dir($world));
 	}
 
 	public function testRepeatedConversionsKeepEveryBackup() : void{
@@ -413,6 +467,11 @@ final class WorldMigrationTest extends TestCase{
 
 		$manager = $this->manager();
 		self::assertFalse($manager->generateWorld("world", WorldCreationOptions::create()));
+		self::assertFalse($manager->generateWorld("world/child", WorldCreationOptions::create()));
+		mkdir($this->world);
+		self::assertStringContainsString("destination is occupied", WorldMigration::recover($this->worlds, $this->backups)[0] ?? "");
+		self::assertTrue(is_dir($original));
+		Filesystem::recursiveUnlink($this->world);
 		self::assertSame(2, $manager->removeInterruptedWorldFiles(), "the restored world is not a leftover");
 		$this->runTasks();
 		self::assertSame(WorldMigration::LEVELDB, WorldMigration::detectFormat($this->world));
@@ -445,13 +504,14 @@ final class WorldMigrationTest extends TestCase{
 		self::assertSame(WorldMigration::ZIGRITEDB, WorldMigration::detectFormat($this->world));
 
 		$failed = null;
-		$manager->verifyWorld("world")->observe(fn(array $result) => self::assertSame(0, $result["problems"]), fn(\Throwable $e) => self::fail($e->getMessage()));
+		$verification = $manager->verifyWorld("world");
 		try{
 			$manager->convertWorld("world", "leveldb");
 			self::fail("Two requests ran on one world at once");
 		}catch(\InvalidArgumentException){
 		}
 		$this->runTasks();
+		self::assertSame(0, $verification->value()["problems"]);
 		$manager->convertWorld("world", "zigritedb")->observe(fn() => self::fail("converted twice"), function(\Throwable $e) use (&$failed) : void{ $failed = $e->getMessage(); });
 		$this->runTasks();
 		self::assertIsString($failed);
@@ -487,8 +547,13 @@ final class WorldMigrationTest extends TestCase{
 			$manager->unloadWorld($manager->getWorldByName("world") ?? self::fail("Missing world"));
 		}
 		$manager->setMigrationMode(WorldMigration::MODE_AUTOMATIC);
+		$reentered = null;
+		$this->onTaskSubmitted = static function() use ($manager, &$reentered) : void{
+			$reentered = $manager->loadWorldAsync("world");
+		};
 		self::assertFalse($manager->loadWorld("world"));
 		$load = $manager->loadWorldAsync("world");
+		self::assertSame($load, $reentered);
 		self::assertTrue($load->isPending());
 		self::assertSame($load, $manager->loadWorldAsync("world"));
 		self::assertFalse($manager->isWorldLoaded("world"));
@@ -515,10 +580,7 @@ final class WorldMigrationTest extends TestCase{
 		$held = new LevelDB($this->world, self::logger());
 		self::assertFalse($manager->loadWorld("world"));
 		self::assertSame([], $this->tasks);
-		$held->close();
-
 		$this->tick = 1;
-		$held = new LevelDB($this->world, self::logger());
 		$failed = $manager->loadWorldAsync("world");
 		$this->runTasks();
 		self::assertTrue($failed->isRejected());
@@ -578,8 +640,47 @@ final class WorldMigrationTest extends TestCase{
 		}
 	}
 
+	public function testThrowingLoadListenersAndObserversLeaveTheLoadSettled() : void{
+		$manager = $this->manager();
+		$providers = $manager->getProviderManager();
+		$zigrite = $providers->getProviderByName(WorldMigration::ZIGRITEDB);
+		self::assertInstanceOf(WritableWorldProviderManagerEntry::class, $zigrite);
+		$providers->setDefault($zigrite);
+		$manager->setMigrationMode(WorldMigration::MODE_AUTOMATIC);
+		$this->tick = 1;
+		$listenerCalled = false;
+		$listener = new RegisteredListener(static function(WorldLoadEvent $event) use (&$listenerCalled) : void{
+			$listenerCalled = $event->getWorld()->getFolderName() === "world";
+			throw new \RuntimeException("Test load listener failure");
+		}, EventPriority::NORMAL, $this->createMock(Plugin::class), false, Pulse::zone("migration.test"));
+		$list = HandlerListManager::global()->getListFor(WorldLoadEvent::class);
+		$list->register($listener);
+		try{
+			$load = $manager->loadWorldAsync("world");
+			$load->observe(static function() : void{
+				throw new \RuntimeException("Test load observer failure");
+			});
+			$observed = false;
+			$load->observe(static function(bool $loaded) use (&$observed) : void{ $observed = $loaded; });
+			$this->runTasks();
+			self::assertTrue($listenerCalled);
+			self::assertTrue($observed);
+			self::assertTrue($load->value());
+			self::assertTrue($manager->isWorldLoaded("world"));
+			$manager->unloadWorld($manager->getWorldByName("world") ?? self::fail("Missing world"));
+			self::assertSame(0, $manager->removeInterruptedWorldFiles());
+			$settled = \WeakReference::create($load);
+			unset($load);
+			self::assertNull($settled->get());
+		}finally{
+			$list->unregister($listener);
+		}
+	}
+
 	private bool $running = true;
 	private int $tick = 0;
+	/** @var (\Closure() : void)|null */
+	private ?\Closure $onTaskSubmitted = null;
 	/** @var AsyncTask[] */
 	private array $tasks = [];
 
@@ -587,6 +688,7 @@ final class WorldMigrationTest extends TestCase{
 		$pool = $this->createMock(AsyncPool::class);
 		$pool->method("submitTask")->willReturnCallback(function(AsyncTask $task) : int{
 			$this->tasks[] = $task;
+			$this->onTaskSubmitted?->__invoke();
 			return 0;
 		});
 		$server = $this->createMock(Server::class);
@@ -597,6 +699,7 @@ final class WorldMigrationTest extends TestCase{
 		file_put_contents($config, "");
 		$server->method("getConfigGroup")->willReturn(ServerConfigGroup::load($config));
 		$server->method("getAsyncPool")->willReturn($pool);
+		$server->method("getWorldFilePool")->willReturn($pool);
 		$server->method("getFilesystemPaths")->willReturn(new FilesystemPaths($this->root, Path::join($this->root, "plugins")));
 		$server->method("getLogger")->willReturn(new class extends AttachableThreadSafeLogger{
 			public function emergency($message){}

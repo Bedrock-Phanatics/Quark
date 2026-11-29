@@ -638,22 +638,6 @@ class World implements ChunkManager{
 			throw new AssumptionFailedError("WorldManager should already have checked that the generator exists");
 		$generator->validateGeneratorOptions($this->provider->getWorldData()->getGeneratorOptions());
 
-		$executorSetupParameters = new GeneratorExecutorSetupParameters(
-			worldMinY: $this->minY,
-			worldMaxY: $this->maxY,
-			generatorSeed: $this->getSeed(),
-			generatorClass: $generator->getGeneratorClass(),
-			generatorSettings: $this->provider->getWorldData()->getGeneratorOptions()
-		);
-		$this->generatorExecutor = $generator->isFast() ?
-			new SyncGeneratorExecutor($executorSetupParameters) :
-			new AsyncGeneratorExecutor(
-				$this->logger,
-				$this->workerPool,
-				$executorSetupParameters,
-				$this->worldId
-			);
-
 		$this->chunkPopulationRequestQueue = new \SplQueue();
 		$this->addOnUnloadCallback(function() : void{
 			$this->logger->debug("Cancelling unfulfilled generation requests");
@@ -713,6 +697,17 @@ class World implements ChunkManager{
 		}
 
 		$this->pulse = new WorldPulse($this);
+
+		$executorSetupParameters = new GeneratorExecutorSetupParameters(
+			worldMinY: $this->minY,
+			worldMaxY: $this->maxY,
+			generatorSeed: $this->getSeed(),
+			generatorClass: $generator->getGeneratorClass(),
+			generatorSettings: $worldData->getGeneratorOptions()
+		);
+		$this->generatorExecutor = $generator->isFast() ?
+			new SyncGeneratorExecutor($executorSetupParameters) :
+			new AsyncGeneratorExecutor($this->logger, $this->workerPool, $executorSetupParameters, $this->worldId);
 	}
 
 	/** @return array<int, true> */

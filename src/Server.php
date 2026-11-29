@@ -348,6 +348,7 @@ class Server{
 	private array $queuedPlayerSaves = [];
 	/** Runs player data writes on their own thread so they never wait behind chunk generation. */
 	private AsyncPool $playerDataPool;
+	private ?AsyncPool $worldFilePool = null;
 
 	private QueryInfo $queryInfo;
 
@@ -611,6 +612,11 @@ class Server{
 
 	public function getAsyncPool() : AsyncPool{
 		return $this->asyncPool;
+	}
+
+	/** @internal */
+	public function getWorldFilePool() : AsyncPool{
+		return $this->worldFilePool ??= new AsyncPool(1, 256, $this->autoloader, $this->logger, $this->tickSleeper, $this->gcThreshold, $this->phpAutomaticGc);
 	}
 
 	public function getTick() : int{
@@ -1558,6 +1564,7 @@ class Server{
 		};
 
 		$anyWorldFailedToLoad = false;
+		$failedWorlds = [];
 
 		foreach(Utils::promoteKeys((array) $this->configGroup->getProperty(Yml::WORLDS, [])) as $name => $options){
 			if(!is_string($name)){
@@ -1579,6 +1586,7 @@ class Server{
 				if($this->worldManager->isWorldGenerated($name)){
 					//allow checking if other worlds are loadable, so the user gets all the errors in one go
 					$anyWorldFailedToLoad = true;
+					$failedWorlds[$name] = true;
 					continue;
 				}
 				$creationOptions = WorldCreationOptions::create();
@@ -1622,7 +1630,11 @@ class Server{
 					$creationOptions->setSpawnPosition($spawnPosition);
 				}
 
-				$this->worldManager->generateWorld($name, $creationOptions);
+				if(!$this->worldManager->generateWorld($name, $creationOptions)){
+					$this->logger->error("Could not generate world \"$name\"");
+					$anyWorldFailedToLoad = true;
+					$failedWorlds[$name] = true;
+				}
 			}
 		}
 
@@ -1632,6 +1644,10 @@ class Server{
 				$this->logger->warning("world.name \"$default\" is not a valid world name, using default");
 				$default = "world";
 				$this->configGroup->setConfigString(ServerProperties::DEFAULT_WORLD_NAME, "world");
+			}
+			if(isset($failedWorlds[$default])){
+				$this->logger->emergency($this->language->translate(KnownTranslationFactory::quark_level_defaultError()));
+				return false;
 			}
 			if(!$this->worldManager->loadWorld($default, true)){
 				if($this->worldManager->isWorldGenerated($default)){
@@ -1661,7 +1677,10 @@ class Server{
 					$creationOptions->setSpawnPosition($spawnPosition);
 				}
 
-				$this->worldManager->generateWorld($default, $creationOptions);
+				if(!$this->worldManager->generateWorld($default, $creationOptions)){
+					$this->logger->emergency($this->language->translate(KnownTranslationFactory::quark_level_defaultError()));
+					return false;
+				}
 			}
 
 			$world = $this->worldManager->getWorldByName($default);
@@ -2033,6 +2052,7 @@ class Server{
 			}finally{
 				$killer?->quit();
 			}
+			$this->worldFilePool?->shutdown();
 
 			if($this->console !== null){
 				$this->logger->debug("Closing console");
