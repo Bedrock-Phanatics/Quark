@@ -561,7 +561,7 @@ class WorldManager{
 	 */
 	public function loadWorld(string $name, bool $autoUpgrade = false) : bool{
 		$load = $this->requestWorldLoad($name, $autoUpgrade);
-		return $load instanceof Promise ? !$load->isPending() && $load->value() : $load;
+		return $load instanceof Promise ? $load->isFulfilled() && $load->value() : $load;
 	}
 
 	/**
@@ -623,13 +623,13 @@ class WorldManager{
 		$this->pendingLoads[$name] = $load->promise;
 		$load->promise->observe(null, fn(\Throwable $e) => $this->server->getLogger()->error($e->getMessage()));
 		try{
-			$this->logConversionStart($name, $target);
 			$conversion = $this->submitConversion($name, $path, $target);
 		}catch(\Throwable $e){
 			unset($this->pendingLoads[$name]);
 			$load->reject($e);
 			return $load->promise;
 		}
+		$this->logConversionStart($name, $target);
 		$conversion->then(
 			function(array $result) use ($name, $path, $target, $autoUpgrade) : bool{
 				clearstatcache(true);

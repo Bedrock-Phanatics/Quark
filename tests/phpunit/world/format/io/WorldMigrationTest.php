@@ -604,6 +604,22 @@ final class WorldMigrationTest extends TestCase{
 		$manager->unloadWorld($manager->getWorldByName("world") ?? self::fail("Missing world"));
 	}
 
+	public function testRefusedRuntimeConversionDoesNotThrowFromLegacyLoad() : void{
+		$manager = $this->manager();
+		$providers = $manager->getProviderManager();
+		$zigrite = $providers->getProviderByName(WorldMigration::ZIGRITEDB);
+		self::assertInstanceOf(WritableWorldProviderManagerEntry::class, $zigrite);
+		$providers->setDefault($zigrite);
+		$manager->setMigrationMode(WorldMigration::MODE_AUTOMATIC);
+		$this->tick = 1;
+		mkdir(Path::join($this->worlds, ".world.original-0123abcd"));
+		self::assertFalse($manager->loadWorld("world"));
+		self::assertTrue($manager->loadWorldAsync("world")->isRejected());
+		self::assertSame([], $this->tasks);
+		self::assertFalse($manager->isWorldLoaded("world"));
+		self::assertSame(WorldMigration::LEVELDB, WorldMigration::detectFormat($this->world));
+	}
+
 	public function testOldZigriteWorldMigratesToTheConfiguredFormat() : void{
 		$manager = $this->manager();
 		$manager->setMigrationMode(WorldMigration::MODE_AUTOMATIC);
