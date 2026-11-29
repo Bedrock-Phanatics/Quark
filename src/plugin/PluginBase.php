@@ -34,14 +34,15 @@ use quark\utils\Config;
 use quark\utils\Filesystem;
 use quark\utils\Utils;
 use Symfony\Component\Filesystem\Path;
+use function basename;
 use function copy;
 use function count;
 use function dirname;
 use function file_exists;
+use function in_array;
 use function is_dir;
 use function is_file;
 use function is_link;
-use function mkdir;
 use function rtrim;
 use function str_contains;
 use function str_replace;
@@ -52,12 +53,13 @@ use function trim;
 use const DIRECTORY_SEPARATOR;
 
 abstract class PluginBase implements Plugin, CommandExecutor{
+	private const CONFIG_FILENAMES = ["config.toml", "config.yml", "config.yaml"];
+
 	private bool $isEnabled = false;
 
 	private string $resourceFolder;
 
 	private ?Config $config = null;
-	private string $configFile;
 
 	private PluginLogger $logger;
 	private TaskScheduler $scheduler;
@@ -75,8 +77,7 @@ abstract class PluginBase implements Plugin, CommandExecutor{
 		$this->file = rtrim($file, "/" . DIRECTORY_SEPARATOR) . "/";
 		$this->resourceFolder = Path::join($this->file, "resources") . "/";
 
-		$this->configFolder = rtrim($configFolder, "/" . DIRECTORY_SEPARATOR) . "/";
-		$this->configFile = Path::join($this->configFolder, "config.toml");
+		$this->configFolder = rtrim($configFolder, "/" . DIRECTORY_SEPARATOR);
 
 		$prefix = $this->description->getPrefix();
 		$this->logger = new PluginLogger($server->getLogger(), $prefix !== "" ? $prefix : $this->getName());
@@ -141,7 +142,7 @@ abstract class PluginBase implements Plugin, CommandExecutor{
 
 	final public function getConfigFolder() : string{
 		Filesystem::ensureDirectory($this->configFolder);
-		return $this->configFolder;
+		return $this->configFolder . "/";
 	}
 
 	final public function getDescription() : PluginDescription{
@@ -241,7 +242,8 @@ abstract class PluginBase implements Plugin, CommandExecutor{
 	}
 
 	/**
-	 * Saves an embedded resource to its relative location in the data folder
+	 * Saves an embedded resource to its relative location in the data folder.
+	 * The main configuration is saved to the configuration folder.
 	 */
 	public function saveResource(string $filename, bool $replace = false) : bool{
 		if(trim($filename) === ""){
@@ -254,14 +256,19 @@ abstract class PluginBase implements Plugin, CommandExecutor{
 			return false;
 		}
 
-		if(file_exists($destination) && !$replace){
+		if(in_array(strtolower(Path::makeRelative($source, $this->resourceFolder)), self::CONFIG_FILENAMES, true)){
+			[, $saved] = $this->prepareConfigFile($source, $replace);
+			if($saved){
+				$this->config = null;
+			}
+			return $saved;
+		}
+
+		if(is_link($destination) || (file_exists($destination) && !$replace)){
 			return false;
 		}
 
-		if(!file_exists(dirname($destination))){
-			mkdir(dirname($destination), 0755, true);
-		}
-
+		Filesystem::ensureDirectory(dirname($destination));
 		return copy($source, $destination);
 	}
 
@@ -297,18 +304,56 @@ abstract class PluginBase implements Plugin, CommandExecutor{
 		$this->getConfig()->save();
 	}
 
+	/**
+	 * Saves the bundled configuration if no user configuration exists.
+	 */
+	public function saveDefaultConfig() : bool{
+		[, $saved] = $this->prepareConfigFile();
+		return $saved;
+	}
+
 	public function reloadConfig() : void{
 		$this->getConfigFolder();
-		if(is_link($this->configFile)){
-			throw new \RuntimeException("Plugin configuration must not be a symbolic link: $this->configFile");
-		}
-		if(!file_exists($this->configFile)){
-			$default = $this->getResourcePath("config.toml");
-			if(is_file($default)){
-				Filesystem::atomicWrite($this->configFile, Filesystem::fileGetContents($default));
+		[$file] = $this->prepareConfigFile();
+		$this->config = new Config($file);
+	}
+
+	private function findConfigFile(string $folder) : ?string{
+		foreach(self::CONFIG_FILENAMES as $filename){
+			$file = Path::join($folder, $filename);
+			if(is_link($file) || (file_exists($file) && !is_file($file))){
+				throw new \RuntimeException("Plugin configuration must be a regular file: $file");
+			}
+			if(is_file($file)){
+				return $file;
 			}
 		}
-		$this->config = new Config($this->configFile, Config::TOML);
+		return null;
+	}
+
+	/** @return array{string, bool} Path and whether a bundled resource was written */
+	private function prepareConfigFile(?string $resource = null, bool $replace = false) : array{
+		$existing = $this->findConfigFile($this->configFolder);
+		if($existing !== null){
+			if(!$replace || $resource === null || basename($existing) !== strtolower(basename($resource))){
+				return [$existing, false];
+			}
+		}elseif(($legacy = $this->findConfigFile($this->dataFolder)) !== null){
+			Filesystem::ensureDirectory(dirname($legacy));
+			$file = Path::join($this->getConfigFolder(), basename($legacy));
+			Filesystem::atomicWrite($file, Filesystem::fileGetContents($legacy), permissionsFrom: $legacy);
+			return [$file, false];
+		}
+
+		foreach($resource === null ? self::CONFIG_FILENAMES : [strtolower(basename($resource))] as $filename){
+			$source = $resource ?? $this->getResourcePath($filename);
+			if(is_file($source)){
+				$file = Path::join($this->getConfigFolder(), $filename);
+				Filesystem::atomicWrite($file, Filesystem::fileGetContents($source), $existing !== null ? Filesystem::fileGetContents($existing) : null);
+				return [$file, true];
+			}
+		}
+		return [$existing ?? Path::join($this->configFolder, self::CONFIG_FILENAMES[0]), false];
 	}
 
 	final public function getServer() : Server{

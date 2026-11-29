@@ -286,8 +286,9 @@ final class Filesystem{
 
 	/**
 	 * Replace an unchanged file, or create a new file when $original is null.
+	 * A new file can inherit permissions from an existing file.
 	 */
-	public static function atomicWrite(string $path, #[\SensitiveParameter] string $content, #[\SensitiveParameter] ?string $original = null) : void{
+	public static function atomicWrite(string $path, #[\SensitiveParameter] string $content, #[\SensitiveParameter] ?string $original = null, ?string $permissionsFrom = null) : void{
 		if(is_link($path) || ($original !== null && !is_writable($path))){
 			throw new \RuntimeException("Cannot write configuration: $path");
 		}
@@ -298,7 +299,13 @@ final class Filesystem{
 		}
 		try{
 			try{
-				$mode = DIRECTORY_SEPARATOR === "/" && $original !== null ? @fileperms($path) : false;
+				$mode = false;
+				if(DIRECTORY_SEPARATOR === "/" && ($permissionsFrom !== null || $original !== null)){
+					$mode = @fileperms($permissionsFrom ?? $path);
+					if($mode === false && $permissionsFrom !== null){
+						throw new \RuntimeException("Cannot read configuration permissions: $permissionsFrom");
+					}
+				}
 				if(($mode !== false && !@chmod($tmp, $mode & 0777)) || @fwrite($stream, $content) !== strlen($content) || !@fsync($stream)){
 					throw new \RuntimeException("Cannot write configuration: $path");
 				}

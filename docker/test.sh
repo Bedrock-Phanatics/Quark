@@ -5,8 +5,9 @@ IMAGE=${1:?Usage: docker/test.sh IMAGE}
 TEST_ROOT=$(mktemp -d)
 CONTAINER="quark-smoke-$$"
 trap 'docker rm -f "$CONTAINER" >/dev/null 2>&1 || true; sudo rm -rf "$TEST_ROOT"' EXIT
-mkdir "$TEST_ROOT/data"
-sudo chown 1000:1000 "$TEST_ROOT/data"
+mkdir -p "$TEST_ROOT/data/data/plugins/data-test"
+printf "ready = false\nsetting = 'preserved'\n" > "$TEST_ROOT/data/data/plugins/data-test/config.toml"
+sudo chown -R 1000:1000 "$TEST_ROOT/data"
 docker run --rm --entrypoint php "$IMAGE" /usr/local/share/quark-runtime-check.php
 
 run_server() {
@@ -27,6 +28,6 @@ test "$(cat "$TEST_ROOT/data/data/plugins/data-test/create-data")" = successful
 test -f "$TEST_ROOT/data/config/plugins/data-test/config.toml"
 test -f "$TEST_ROOT/data/config/server.toml"
 test -f "$TEST_ROOT/data/config/resource-packs.toml"
-test ! -e "$TEST_ROOT/data/data/plugins/data-test/config.toml"
+grep -Fx 'ready = false' "$TEST_ROOT/data/data/plugins/data-test/config.toml"
 run_server -v "$TEST_ROOT/data:/data" -v "$PWD/docker/testsuite/verify-data:/plugins:ro"
 grep -F 'Test passed: create-data is successful' "$TEST_ROOT/server.log"
