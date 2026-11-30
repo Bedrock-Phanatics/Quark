@@ -30,6 +30,8 @@ use quark\block\custom\BlockRegistry;
 use quark\block\custom\BlockState;
 use quark\block\tile\Tile;
 use quark\block\tile\TileFactory;
+use quark\event\EventPriority;
+use quark\event\server\ServerStartupEvent;
 use quark\inventory\CreativeCategory;
 use quark\item\custom\ItemDefinition;
 use quark\item\custom\ItemRegistry;
@@ -54,6 +56,15 @@ class SafeTile extends Tile{
 
 class Main extends PluginBase{
 	public function onEnable() : void{
+		$this->getServer()->getPluginManager()->registerEvent(ServerStartupEvent::class, function(ServerStartupEvent $event) : void{
+			$world = $this->getServer()->getWorldManager()->getDefaultWorld() ?? throw new \RuntimeException("Default world not ready");
+			$event->waitFor($world->orderChunkPopulation(32, 32, null)->then(function() : void{
+				if($this->getServer()->getTick() !== 0){
+					throw new \RuntimeException("The server ticked before plugin startup completed");
+				}
+				$this->getLogger()->info("Plugin startup work completed");
+			}));
+		}, EventPriority::NORMAL, $this);
 		ItemRegistry::getInstance()->register(ItemDefinition::item("script_test:gem", "Test Gem")->withCreativeCategory(), $this);
 		$blocks = BlockRegistry::getInstance();
 		$blocks->register(BlockDefinition::cube("script_test:ruby_block", "Ruby Block", "ruby_block")->lightLevel(7)->hardness(0.5)->blastResistance(1)->creative(CreativeCategory::CONSTRUCTION), $this);

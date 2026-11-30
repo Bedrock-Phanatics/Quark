@@ -24,8 +24,10 @@ declare(strict_types=1);
 namespace quark\event\world;
 
 /**
- * Called when a world is loaded or newly created/generated.
+ * Called after a world is registered and, for new worlds, after WorldInitEvent.
  */
 class WorldLoadEvent extends WorldEvent{
-
+	protected function handleListenerError(\Throwable $error) : void{
+		$this->getWorld()->getLogger()->logException($error);
+	}
 }

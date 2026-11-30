@@ -29,6 +29,11 @@ use quark\block\VanillaBlocks;
 use quark\entity\Entity;
 use quark\entity\EntitySizeInfo;
 use quark\entity\Location;
+use quark\event\EventPriority;
+use quark\event\HandlerListManager;
+use quark\event\RegisteredListener;
+use quark\event\world\WorldInitEvent;
+use quark\event\world\WorldLoadEvent;
 use quark\FilesystemPaths;
 use quark\lang\Language;
 use quark\math\AxisAlignedBB;
@@ -36,7 +41,9 @@ use quark\math\Facing;
 use quark\math\Vector3;
 use quark\network\mcpe\NetworkSession;
 use quark\player\Player;
+use quark\plugin\Plugin;
 use quark\pulse\internal\PulseZones;
+use quark\pulse\Pulse;
 use quark\scheduler\AsyncPool;
 use quark\scheduler\AsyncTask;
 use quark\Server;
@@ -125,6 +132,38 @@ final class WorldManagerFilesTest extends TestCase{
 
 	protected function tearDown() : void{
 		Filesystem::recursiveUnlink($this->root);
+	}
+
+	public function testGeneratedWorldCompletesInitializationBeforeAsyncConsumersRun() : void{
+		$events = [];
+		$plugin = $this->createMock(Plugin::class);
+		$zone = Pulse::zone("world.test.initialize");
+		$init = new RegisteredListener(function(WorldInitEvent $event) use (&$events) : void{
+			$world = $event->getWorld();
+			self::assertSame($world, $this->manager->getWorldByName("new-world"));
+			$events[] = "init";
+			$load = $this->manager->loadWorldAsync("new-world");
+			self::assertTrue($load->isPending());
+			$load->observe(static function(bool $loaded) use (&$events) : void{
+				self::assertTrue($loaded);
+				$events[] = "dependent";
+			});
+		}, EventPriority::NORMAL, $plugin, false, $zone);
+		$load = new RegisteredListener(static function(WorldLoadEvent $event) use (&$events) : void{
+			$events[] = "load";
+		}, EventPriority::NORMAL, $plugin, false, $zone);
+		$initHandlers = HandlerListManager::global()->getListFor(WorldInitEvent::class);
+		$loadHandlers = HandlerListManager::global()->getListFor(WorldLoadEvent::class);
+		$initHandlers->register($init);
+		$loadHandlers->register($load);
+		try{
+			self::assertTrue($this->manager->generateWorld("new-world", WorldCreationOptions::create(), false));
+			self::assertSame(["init", "load", "dependent"], $events);
+			self::assertTrue($this->manager->unloadWorld($this->manager->getWorldByName("new-world") ?? self::fail("Missing world")));
+		}finally{
+			$loadHandlers->unregister($load);
+			$initHandlers->unregister($init);
+		}
 	}
 
 	public function testTickSettingsApplyToGeneratedLoadedAndReloadedWorlds() : void{

@@ -490,9 +490,14 @@ final class WorldMigrationTest extends TestCase{
 
 	public function testManagerReservesTheWorldWhileConverting() : void{
 		$manager = $this->manager();
+		$manager->setMigrationMode(WorldMigration::MODE_AUTOMATIC);
 		$done = null;
 		$manager->convertWorld("world", "ZigriteDB")->observe(function(array $result) use (&$done) : void{ $done = $result; }, fn(\Throwable $e) => self::fail($e->getMessage()));
 		self::assertFalse($manager->loadWorld("world"));
+		$load = $manager->loadWorldAsync("world");
+		self::assertTrue($load->isPending());
+		self::assertSame($load, $manager->loadWorldAsync("world"));
+		self::assertCount(1, $this->tasks);
 		self::assertFalse($manager->generateWorld("world/inner", WorldCreationOptions::create()));
 		try{
 			$manager->deleteWorld("world");
@@ -501,7 +506,9 @@ final class WorldMigrationTest extends TestCase{
 		}
 		$this->runTasks();
 		self::assertIsArray($done);
+		self::assertTrue($load->value());
 		self::assertSame(WorldMigration::ZIGRITEDB, WorldMigration::detectFormat($this->world));
+		$manager->unloadWorld($manager->getWorldByName("world") ?? self::fail("Missing world"));
 
 		$failed = null;
 		$verification = $manager->verifyWorld("world");
@@ -520,6 +527,44 @@ final class WorldMigrationTest extends TestCase{
 		$manager->setMigrationMode(WorldMigration::MODE_OFF);
 		$this->expectException(\InvalidArgumentException::class);
 		$manager->convertWorld("world", "leveldb");
+	}
+
+	public function testAsyncStartupConversionPublishesBeforeObserversRun() : void{
+		$manager = $this->manager();
+		$providers = $manager->getProviderManager();
+		$zigrite = $providers->getProviderByName(WorldMigration::ZIGRITEDB);
+		self::assertInstanceOf(WritableWorldProviderManagerEntry::class, $zigrite);
+		$providers->setDefault($zigrite);
+		$manager->setMigrationMode(WorldMigration::MODE_AUTOMATIC);
+		$load = $manager->loadWorldAsync("world", true);
+		self::assertNull($manager->getWorldByName("world"));
+		self::assertTrue($load->isPending());
+		self::assertFalse($manager->loadWorld("world"));
+		self::assertCount(1, $this->tasks);
+
+		$events = [];
+		$listener = new RegisteredListener(static function(WorldLoadEvent $event) use ($manager, $load, &$events) : void{
+			$world = $event->getWorld();
+			self::assertSame($world, $manager->getWorldByName("world"));
+			self::assertTrue($world->isLoaded());
+			self::assertSame($load, $manager->loadWorldAsync("world"));
+			self::assertTrue($load->isPending());
+			$events[] = "world load";
+		}, EventPriority::NORMAL, $this->createMock(Plugin::class), false, Pulse::zone("migration.test.startup"));
+		$list = HandlerListManager::global()->getListFor(WorldLoadEvent::class);
+		$list->register($listener);
+		try{
+			$load->observe(static function(bool $loaded) use (&$events) : void{
+				self::assertTrue($loaded);
+				$events[] = "dependent initialization";
+			});
+			$this->runTasks();
+			self::assertSame(["world load", "dependent initialization"], $events);
+			self::assertSame([], $manager->getPendingWorldLoads());
+			$manager->unloadWorld($manager->getWorldByName("world") ?? self::fail("Missing world"));
+		}finally{
+			$list->unregister($listener);
+		}
 	}
 
 	public function testAutomaticLoadingAndLegacyPluginResult() : void{
@@ -580,6 +625,9 @@ final class WorldMigrationTest extends TestCase{
 		$held = new LevelDB($this->world, self::logger());
 		self::assertFalse($manager->loadWorld("world"));
 		self::assertSame([], $this->tasks);
+		$failedAtStartup = $manager->loadWorldAsync("world");
+		$this->runTasks();
+		self::assertTrue($failedAtStartup->isRejected());
 		$this->tick = 1;
 		$failed = $manager->loadWorldAsync("world");
 		$this->runTasks();
@@ -640,8 +688,8 @@ final class WorldMigrationTest extends TestCase{
 			$providers->setDefault($target);
 			$this->tick = $tick;
 			$load = $manager->loadWorldAsync($name);
-			self::assertSame($tick !== 0, $load->isPending());
-			self::assertCount($tick, $this->tasks);
+			self::assertTrue($load->isPending());
+			self::assertCount(1, $this->tasks);
 			$this->runTasks();
 			self::assertTrue($load->value());
 			$manager->unloadWorld($manager->getWorldByName($name) ?? self::fail("Missing world"));
@@ -665,12 +713,15 @@ final class WorldMigrationTest extends TestCase{
 		$manager->setMigrationMode(WorldMigration::MODE_AUTOMATIC);
 		$this->tick = 1;
 		$listenerCalled = false;
-		$listener = new RegisteredListener(static function(WorldLoadEvent $event) use (&$listenerCalled) : void{
-			$listenerCalled = $event->getWorld()->getFolderName() === "world";
+		$listener = new RegisteredListener(static function(WorldLoadEvent $event) : void{
 			throw new \RuntimeException("Test load listener failure");
 		}, EventPriority::NORMAL, $this->createMock(Plugin::class), false, Pulse::zone("migration.test"));
+		$dependent = new RegisteredListener(static function(WorldLoadEvent $event) use (&$listenerCalled) : void{
+			$listenerCalled = $event->getWorld()->getFolderName() === "world";
+		}, EventPriority::MONITOR, $this->createMock(Plugin::class), false, Pulse::zone("migration.test.dependent"));
 		$list = HandlerListManager::global()->getListFor(WorldLoadEvent::class);
 		$list->register($listener);
+		$list->register($dependent);
 		try{
 			$load = $manager->loadWorldAsync("world");
 			$load->observe(static function() : void{
@@ -690,6 +741,7 @@ final class WorldMigrationTest extends TestCase{
 			self::assertNull($settled->get());
 		}finally{
 			$list->unregister($listener);
+			$list->unregister($dependent);
 		}
 	}
 

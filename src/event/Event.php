@@ -60,12 +60,20 @@ abstract class Event{
 		++self::$eventCallDepth;
 		try{
 			foreach($handlers as $registration){
-				$registration->callEvent($this);
+				try{
+					$registration->callEvent($this);
+				}catch(\Throwable $e){
+					$this->handleListenerError($e);
+				}
 			}
 		}finally{
 			--self::$eventCallDepth;
 			$pulse->stop($scope);
 		}
+	}
+
+	protected function handleListenerError(\Throwable $error) : void{
+		throw $error;
 	}
 
 	/**

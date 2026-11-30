@@ -46,6 +46,10 @@ echo -e "stop\n" | php Quark-v6.phar \
   --auto-report.enabled=0
 
 LOG_FILE="$DATA_DIR/logs/server.log"
+if ! awk '/Plugin startup work completed/ { ready = 1 } /Done \(/ { announced = ready; exit } END { exit !announced }' "$LOG_FILE"; then
+	echo Server reported readiness before asynchronous plugin startup completed
+	exit 1
+fi
 output=$(awk '$3 == "TesterPlugin" && $4 ~ /^\[/ {print}' "$LOG_FILE")
 if [ "$output" == "" ]; then
 	echo TesterPlugin failed to run tests, check the logs

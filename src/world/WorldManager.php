@@ -102,6 +102,10 @@ class WorldManager{
 	private array $busyNames = [];
 	/** @phpstan-var array<int|string, Promise<bool>> */
 	private array $pendingLoads = [];
+	/** @var array<int|string, Promise<array<string, int|string>>> */
+	private array $conversions = [];
+	/** @var array<int, true> */
+	private array $publishingWorlds = [];
 	private int $nextBusyId = 0;
 	private ?World $defaultWorld = null;
 
@@ -140,7 +144,7 @@ class WorldManager{
 	 * it only affects the server on runtime
 	 */
 	public function setDefaultWorld(?World $world) : void{
-		if($world === null || ($this->isWorldLoaded($world->getFolderName()) && $world !== $this->defaultWorld)){
+		if($world === null || ($this->getWorld($world->getId()) === $world && $world !== $this->defaultWorld)){
 			$this->defaultWorld = $world;
 		}
 	}
@@ -302,7 +306,10 @@ class WorldManager{
 			throw new \InvalidArgumentException("Worlds can only be converted to " . WorldMigration::LEVELDB . " or " . WorldMigration::ZIGRITEDB);
 		}
 		$path = $this->checkUnloadedWorld($name);
-		$promise = $this->submitConversion($name, $path, $format);
+		$promise = $this->conversions[$name] = $this->submitConversion($name, $path, $format)->finally(function() use ($name) : void{
+			unset($this->conversions[$name]);
+			clearstatcache(true);
+		});
 		$this->logConversionStart($name, $format);
 		return $promise;
 	}
@@ -512,6 +519,9 @@ class WorldManager{
 		if($world->isDoingTick()){
 			throw new \InvalidArgumentException("Cannot unload a world during world tick");
 		}
+		if(isset($this->publishingWorlds[$world->getId()])){
+			throw new \InvalidArgumentException("Cannot unload a world during initialization or its load event");
+		}
 
 		$ev = new WorldUnloadEvent($world);
 		$ev->call();
@@ -560,12 +570,16 @@ class WorldManager{
 	 * @throws WorldException
 	 */
 	public function loadWorld(string $name, bool $autoUpgrade = false) : bool{
-		$load = $this->requestWorldLoad($name, $autoUpgrade);
+		if($this->isWorldLoaded($name)){
+			return true;
+		}
+		$load = $this->requestWorldLoad($name, $autoUpgrade, $this->server->getTick() === 0);
 		return $load instanceof Promise ? $load->isFulfilled() && $load->value() : $load;
 	}
 
 	/**
 	 * Concurrent requests for the same folder share the conversion and load.
+	 * Resolves after the world is registered and WorldLoadEvent has finished.
 	 *
 	 * @phpstan-return Promise<bool>
 	 */
@@ -578,22 +592,36 @@ class WorldManager{
 		}
 	}
 
+	/**
+	 * @internal
+	 * @return array<int|string, Promise<bool>>
+	 */
+	public function getPendingWorldLoads() : array{
+		return $this->pendingLoads;
+	}
+
 	/** @phpstan-return bool|Promise<bool> */
-	private function requestWorldLoad(string $name, bool $autoUpgrade) : bool|Promise{
+	private function requestWorldLoad(string $name, bool $autoUpgrade, bool $synchronousStartup = false) : bool|Promise{
 		if(!$this->isValidWorldName($name)){
 			throw new \InvalidArgumentException("Invalid world name \"$name\"");
-		}
-		if($this->isWorldLoaded($name)){
-			return true;
 		}
 		if(isset($this->pendingLoads[$name])){
 			return $this->pendingLoads[$name];
 		}
-		if(!$this->server->isRunning() || $this->isNameInUse($name, false)){
+		if($this->isWorldLoaded($name)){
+			return true;
+		}
+		if(!$this->server->isRunning()){
 			return false;
 		}
 
 		$path = $this->getWorldPath($name);
+		if(isset($this->conversions[$name])){
+			return $this->loadAfterConversion($name, $path, null, $autoUpgrade);
+		}
+		if($this->isNameInUse($name, true)){
+			return false;
+		}
 		$providers = $this->providerManager->getMatchingProviders($path);
 		if($providers === []){
 			return false;
@@ -610,30 +638,37 @@ class WorldManager{
 				// The ZigriteDB open checks the disk version without opening a current world twice.
 			}
 		}
-		if($this->isNameInUse($name, true)){
-			return false;
-		}
-
-		if($this->server->getTick() === 0){
+		if($synchronousStartup){
 			return $this->convertBeforeStartupLoad($name, $path, $target, $autoUpgrade);
 		}
 
+		return $this->loadAfterConversion($name, $path, $target, $autoUpgrade);
+	}
+
+	/** @phpstan-return Promise<bool> */
+	private function loadAfterConversion(string $name, string $path, ?string $target, bool $autoUpgrade) : Promise{
 		/** @phpstan-var Deferred<bool> $load */
 		$load = new Deferred();
 		$this->pendingLoads[$name] = $load->promise;
 		$load->promise->observe(null, fn(\Throwable $e) => $this->server->getLogger()->error($e->getMessage()));
 		try{
-			$conversion = $this->submitConversion($name, $path, $target);
+			if($target === null){
+				$conversion = $this->conversions[$name];
+			}else{
+				$conversion = $this->submitConversion($name, $path, $target);
+				$this->logConversionStart($name, $target);
+			}
 		}catch(\Throwable $e){
 			unset($this->pendingLoads[$name]);
 			$load->reject($e);
 			return $load->promise;
 		}
-		$this->logConversionStart($name, $target);
 		$conversion->then(
 			function(array $result) use ($name, $path, $target, $autoUpgrade) : bool{
 				clearstatcache(true);
-				$this->logConversionComplete($name, $target, (string) $result["backup"]);
+				if($target !== null){
+					$this->logConversionComplete($name, $target, (string) $result["backup"]);
+				}
 				return $this->openConvertedWorld($name, $path, $autoUpgrade);
 			}
 		)->observe(
@@ -805,17 +840,8 @@ class WorldManager{
 			}
 		}
 
-		$this->worlds[$world->getId()] = $world;
-		$this->worldsByName[$name] = $world;
-		$world->setAutoSave($this->autoSave);
-
-		try{
-			(new WorldLoadEvent($world))->call();
-		}catch(\Throwable $e){
-			$this->server->getLogger()->logException($e);
-		}
-
-		return $this->isWorldLoaded($name);
+		$this->publishWorld($world, false);
+		return $world->isLoaded();
 	}
 
 	/**
@@ -837,14 +863,10 @@ class WorldManager{
 		$providerEntry->generate($path, $name, $options);
 
 		$world = new World($this->server, $name, $providerEntry->fromPath($path, new \quark\log\SourceLogger($this->server->getLogger(), "World Provider: $name")), $this->server->getAsyncPool());
-		$this->worlds[$world->getId()] = $world;
-		$this->worldsByName[$name] = $world;
-
-		$world->setAutoSave($this->autoSave);
-
-		(new WorldInitEvent($world))->call();
-
-		(new WorldLoadEvent($world))->call();
+		$this->publishWorld($world, true);
+		if(!$world->isLoaded()){
+			return false;
+		}
 
 		if($backgroundGeneration){
 			$this->server->getLogger()->notice($this->server->getLanguage()->translate(KnownTranslationFactory::quark_level_backgroundGeneration($name)));
@@ -872,6 +894,59 @@ class WorldManager{
 		}
 
 		return true;
+	}
+
+	private function publishWorld(World $world, bool $generated) : void{
+		$name = $world->getFolderName();
+		$id = $world->getId();
+		/** @var Deferred<bool>|null $load */
+		$load = null;
+		if(!isset($this->pendingLoads[$name])){
+			$load = new Deferred();
+			$this->pendingLoads[$name] = $load->promise;
+		}
+		$this->worlds[$id] = $world;
+		$this->worldsByName[$name] = $world;
+		$world->setAutoSave($this->autoSave);
+		$this->publishingWorlds[$id] = true;
+		$failure = null;
+		try{
+			if($generated){
+				(new WorldInitEvent($world))->call();
+			}
+			try{
+				(new WorldLoadEvent($world))->call();
+			}catch(\Throwable $e){
+				$this->server->getLogger()->logException($e);
+			}
+		}catch(\Throwable $e){
+			$failure = $e;
+			unset($this->worlds[$id], $this->worldsByName[$name]);
+			if($this->defaultWorld === $world){
+				$this->defaultWorld = null;
+			}
+			try{
+				$world->onUnload();
+			}catch(\Throwable $cleanupError){
+				$this->server->getLogger()->logException($cleanupError);
+			}
+			throw $e;
+		}finally{
+			unset($this->publishingWorlds[$id]);
+			if($load !== null){
+				unset($this->pendingLoads[$name]);
+				try{
+					if($failure === null){
+						$load->resolve(true);
+					}else{
+						$load->reject($failure);
+						$load->promise->reason();
+					}
+				}catch(\Throwable $observerError){
+					$this->server->getLogger()->logException($observerError);
+				}
+			}
+		}
 	}
 
 	private function getWorldPath(string $name) : string{

@@ -57,6 +57,7 @@ use quark\event\player\PlayerDataSaveEvent;
 use quark\event\player\PlayerLoginEvent;
 use quark\event\server\CommandEvent;
 use quark\event\server\QueryRegenerateEvent;
+use quark\event\server\ServerStartupEvent;
 use quark\inventory\CreativeInventory;
 use quark\lang\KnownTranslationFactory;
 use quark\lang\Language;
@@ -1480,7 +1481,7 @@ class Server{
 				$this->logger->warning("Custom blocks are registered without a resource pack. Their textures and models require a compatible resource pack");
 			}
 
-			if(!$this->startupPrepareWorlds()){
+			if(!$this->startupPrepareWorlds() || !$this->awaitStartupWorldLoads()){
 				$this->forceShutdownExit();
 				return;
 			}
@@ -1500,6 +1501,26 @@ class Server{
 			StaticPacketCache::getInstance();
 			CraftingDataCache::getInstance()->getCache($this->craftingManager);
 			CreativeInventoryCache::getInstance()->prepare(CreativeInventory::getInstance());
+
+			if(!$this->awaitStartupWorldLoads()){
+				$this->forceShutdownExit();
+				return;
+			}
+			$startup = new ServerStartupEvent();
+			$startup->call();
+			$startupCompletion = $startup->getCompletion();
+			$this->awaitStartupPromise($startupCompletion);
+			if(($failure = $startupCompletion->reason()) !== null){
+				$this->logger->critical("A plugin could not finish starting: " . $failure->getMessage());
+				$this->logger->logException($failure);
+				$this->forceShutdownExit();
+				return;
+			}
+			unset($startup, $startupCompletion);
+			if(!$this->awaitStartupWorldLoads()){
+				$this->forceShutdownExit();
+				return;
+			}
 
 			if(!$this->startupPrepareNetworkInterfaces()){
 				$this->forceShutdownExit();
@@ -1539,6 +1560,33 @@ class Server{
 		}catch(\Throwable $e){
 			$this->exceptionHandler($e);
 		}
+	}
+
+	/** @param Promise<mixed> $promise */
+	private function awaitStartupPromise(Promise $promise) : void{
+		while($this->isRunning() && $promise->isPending()){
+			$this->tickSleeper->sleepUntilNotification();
+		}
+	}
+
+	private function awaitStartupWorldLoads() : bool{
+		while($this->isRunning() && ($pending = $this->worldManager->getPendingWorldLoads()) !== []){
+			$this->awaitStartupPromise(Promise::allSettled($pending));
+		}
+		return $this->isRunning();
+	}
+
+	private function startupLoadWorld(string $name) : ?bool{
+		$load = $this->worldManager->loadWorldAsync($name, true);
+		$this->awaitStartupPromise($load);
+		if(!$this->isRunning()){
+			return null;
+		}
+		if(($failure = $load->reason()) !== null){
+			$this->logger->error("Unable to load startup world \"$name\": " . $failure->getMessage());
+			return null;
+		}
+		return $load->value();
 	}
 
 	private function startupPrepareWorlds() : bool{
@@ -1582,8 +1630,11 @@ class Server{
 				$anyWorldFailedToLoad = true;
 				continue;
 			}
-			if(!$this->worldManager->loadWorld($name, true)){
-				if($this->worldManager->isWorldGenerated($name)){
+			if(($loaded = $this->startupLoadWorld($name)) !== true){
+				if(!$this->isRunning()){
+					return false;
+				}
+				if($loaded === null || $this->worldManager->isWorldGenerated($name)){
 					//allow checking if other worlds are loadable, so the user gets all the errors in one go
 					$anyWorldFailedToLoad = true;
 					$failedWorlds[$name] = true;
@@ -1649,8 +1700,8 @@ class Server{
 				$this->logger->emergency($this->language->translate(KnownTranslationFactory::quark_level_defaultError()));
 				return false;
 			}
-			if(!$this->worldManager->loadWorld($default, true)){
-				if($this->worldManager->isWorldGenerated($default)){
+			if(($loaded = $this->startupLoadWorld($default)) !== true){
+				if($loaded === null || $this->worldManager->isWorldGenerated($default)){
 					$this->logger->emergency($this->language->translate(KnownTranslationFactory::quark_level_defaultError()));
 
 					return false;
