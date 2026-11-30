@@ -106,8 +106,7 @@ final class PluginFilesystemTest extends TestCase{
 		self::assertInstanceOf(PluginBase::class, $alpha);
 		self::assertSame($this->paths->pluginData() . "/Alpha/", $alpha->getDataFolder());
 		self::assertFalse($alpha->saveDefaultConfig());
-		self::assertDirectoryDoesNotExist($this->paths->pluginConfig());
-		self::assertSame($this->paths->pluginConfig() . "/Alpha/", $alpha->getConfigFolder());
+		self::assertSame($alpha->getDataFolder(), $alpha->getConfigFolder());
 		$alpha->getConfig()->set("saved", "yes");
 		$alpha->saveConfig();
 		$alpha->getConfig()->set("saved", "unsaved");
@@ -117,9 +116,9 @@ final class PluginFilesystemTest extends TestCase{
 		self::assertTrue($alpha->isEnabled());
 		$manager->disablePlugin($alpha);
 		self::assertFalse($alpha->isEnabled());
-		self::assertFileExists($this->paths->pluginConfig() . "/Alpha/config.toml");
-		self::assertFileDoesNotExist($this->paths->pluginData() . "/Alpha/config.toml");
-		self::assertDirectoryDoesNotExist($this->paths->pluginConfig() . "/Beta");
+		self::assertFileExists($this->paths->pluginData() . "/Alpha/config.toml");
+		self::assertFileDoesNotExist($this->paths->pluginData() . "/Beta/config.toml");
+		self::assertDirectoryDoesNotExist($this->paths->config() . "/plugins");
 		$manager->clearPlugins();
 		$manager->registerInterface(new ScriptPluginLoader());
 		$reloaded = $manager->loadPlugins($this->paths->plugins, $errors);
@@ -127,31 +126,34 @@ final class PluginFilesystemTest extends TestCase{
 		self::assertSame("yes", $reloaded["Alpha"]->getConfig()->get("saved"));
 	}
 
-	public function testLegacyConfigsAreRecoveredOnlyWhenNoCanonicalConfigExists() : void{
+	public function testSplitPluginFoldersAreMergedWithoutLosingActiveConfig() : void{
 		$this->script("recover.php", "Recover");
 		$this->script("conflict.php", "Conflict");
 		$this->script("yaml.php", "Yaml");
-		$legacy = $this->paths->pluginData();
-		$config = $this->paths->pluginConfig();
+		$legacy = $this->paths->config() . "/plugins";
+		$config = $this->paths->pluginData();
 		$original = "# locally configured\nvalue = 'legacy'\n";
-		mkdir("$legacy/Recover");
-		mkdir("$legacy/Conflict");
+		mkdir("$config/Recover");
+		mkdir("$config/Conflict");
+		mkdir("$config/Yaml");
+		mkdir("$legacy/Conflict/settings", 0777, true);
 		mkdir("$legacy/Yaml");
-		mkdir("$config/Conflict", 0777, true);
-		file_put_contents("$legacy/Recover/config.toml", $original);
+		file_put_contents("$config/Recover/config.toml", $original);
 		if(PHP_OS_FAMILY !== "Windows"){
-			self::assertTrue(chmod("$legacy/Recover/config.toml", 0600));
+			self::assertTrue(chmod("$config/Recover/config.toml", 0600));
 		}
-		file_put_contents("$legacy/Recover/storage.sqlite", "persistent");
-		file_put_contents("$legacy/Conflict/config.yml", "value: stale\n");
-		file_put_contents("$config/Conflict/config.toml", "value = 'canonical'\n");
+		file_put_contents("$config/Recover/storage.sqlite", "persistent");
+		file_put_contents("$config/Conflict/config.toml", "value = 'stale'\n");
+		file_put_contents("$config/Conflict/config.yml", "value: stale-yaml\n");
+		file_put_contents("$legacy/Conflict/config.yml", "value: canonical\n");
+		file_put_contents("$legacy/Conflict/settings/extra.txt", "custom settings");
 		file_put_contents("$legacy/Yaml/config.yml", "value: legacy-yaml\n");
 
 		$manager = $this->manager();
 		$errors = 0;
 		$plugins = $manager->loadPlugins($this->paths->plugins, $errors);
 		self::assertSame(0, $errors);
-		self::assertFileDoesNotExist("$config/Recover/config.toml");
+		self::assertDirectoryDoesNotExist($legacy);
 		$recover = $plugins["Recover"];
 		$conflict = $plugins["Conflict"];
 		$yaml = $plugins["Yaml"];
@@ -169,12 +171,14 @@ final class PluginFilesystemTest extends TestCase{
 		}
 		$recover->getConfig()->set("value", "updated");
 		$recover->saveConfig();
-		self::assertSame($original, file_get_contents("$legacy/Recover/config.toml"));
-		self::assertSame("persistent", file_get_contents("$legacy/Recover/storage.sqlite"));
+		$recover->reloadConfig();
+		self::assertSame("updated", $recover->getConfig()->get("value"));
+		self::assertSame("persistent", file_get_contents("$config/Recover/storage.sqlite"));
 
 		self::assertSame("canonical", $conflict->getConfig()->get("value"));
-		self::assertSame("value: stale\n", file_get_contents("$legacy/Conflict/config.yml"));
-		self::assertFileDoesNotExist("$config/Conflict/config.yml");
+		self::assertSame("value = 'stale'\n", file_get_contents("$config/Conflict/config.toml.pre-migration"));
+		self::assertSame("value: stale-yaml\n", file_get_contents("$config/Conflict/config.yml.pre-migration"));
+		self::assertSame("custom settings", file_get_contents("$config/Conflict/settings/extra.txt"));
 		self::assertSame("$config/Yaml/config.yml", $yaml->getConfig()->getPath());
 		self::assertSame("legacy-yaml", $yaml->getConfig()->get("value"));
 		$yaml->getConfig()->set("value", "updated-yaml");
@@ -318,7 +322,7 @@ final class PluginFilesystemTest extends TestCase{
 		self::assertTrue($legacy->getDescription()->isYamlManifest());
 		self::assertSame("hi", $legacy->getConfig()->get("greeting"));
 		self::assertSame("# packaged default\ngreeting = 'hi'\n", file_get_contents($legacy->getConfigFolder() . "config.toml"));
-		self::assertFileDoesNotExist($this->paths->pluginData() . "/Legacy/config.toml");
+		self::assertSame($legacy->getDataFolder(), $legacy->getConfigFolder());
 		self::assertTrue($modern->saveDefaultConfig());
 		self::assertSame("hello", $modern->getConfig()->get("greeting"));
 		$modern->getConfig()->set("greeting", "edited");
@@ -330,16 +334,14 @@ final class PluginFilesystemTest extends TestCase{
 		self::assertTrue($modern->saveResource("./config.toml", true));
 		self::assertFalse($modern->saveResource("config.yml", true));
 		self::assertSame("hello", $modern->getConfig()->get("greeting"));
-		self::assertFileDoesNotExist($modern->getDataFolder() . "config.toml");
+		self::assertFileExists($modern->getDataFolder() . "config.toml");
 		self::assertFileDoesNotExist($modern->getDataFolder() . "config.yml");
-		self::assertFileDoesNotExist($modern->getConfigFolder() . "config.yml");
 
 		self::assertTrue($yaml->saveResource("config.yml"));
 		self::assertFalse($yaml->saveDefaultConfig());
 		self::assertSame("hello-yaml", $yaml->getConfig()->get("greeting"));
 		self::assertFileExists($yaml->getConfigFolder() . "config.yml");
 		self::assertFileDoesNotExist($yaml->getConfigFolder() . "config.toml");
-		self::assertFileDoesNotExist($yaml->getDataFolder() . "config.yml");
 	}
 
 	public function testPharDescriptionIsReadOncePerPlugin() : void{
@@ -430,15 +432,14 @@ final class Main extends \quark\plugin\PluginBase {}
 		$this->script("alpha.php", "Alpha");
 		$outside = $this->root . "/outside";
 		mkdir($outside);
-		mkdir($this->paths->pluginConfig(), 0777, true);
-		if(!@symlink($outside, $this->paths->pluginConfig() . "/Alpha")){
+		$legacy = $this->paths->config() . "/plugins";
+		mkdir($legacy, 0777, true);
+		if(!@symlink($outside, $legacy . "/Alpha")){
 			self::markTestSkipped("Creating symbolic links is unavailable");
 		}
 		$manager = $this->manager();
 		$errors = 0;
-		$plugin = $manager->loadPlugins($this->paths->plugins, $errors)["Alpha"];
-		self::assertInstanceOf(PluginBase::class, $plugin);
-		$this->expectExceptionMessage("Directory path contains a symbolic link");
-		$plugin->getConfig();
+		self::assertSame([], $manager->loadPlugins($this->paths->plugins, $errors));
+		self::assertSame(1, $errors);
 	}
 }

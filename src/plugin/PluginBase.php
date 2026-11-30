@@ -53,7 +53,8 @@ use function trim;
 use const DIRECTORY_SEPARATOR;
 
 abstract class PluginBase implements Plugin, CommandExecutor{
-	private const CONFIG_FILENAMES = ["config.toml", "config.yml", "config.yaml"];
+	/** @internal */
+	public const CONFIG_FILENAMES = ["config.toml", "config.yml", "config.yaml"];
 
 	private bool $isEnabled = false;
 
@@ -243,7 +244,7 @@ abstract class PluginBase implements Plugin, CommandExecutor{
 
 	/**
 	 * Saves an embedded resource to its relative location in the data folder.
-	 * The main configuration is saved to the configuration folder.
+	 * The main configuration uses the same file as getConfig().
 	 */
 	public function saveResource(string $filename, bool $replace = false) : bool{
 		if(trim($filename) === ""){
@@ -334,15 +335,8 @@ abstract class PluginBase implements Plugin, CommandExecutor{
 	/** @return array{string, bool} Path and whether a bundled resource was written */
 	private function prepareConfigFile(?string $resource = null, bool $replace = false) : array{
 		$existing = $this->findConfigFile($this->configFolder);
-		if($existing !== null){
-			if(!$replace || $resource === null || basename($existing) !== strtolower(basename($resource))){
-				return [$existing, false];
-			}
-		}elseif(($legacy = $this->findConfigFile($this->dataFolder)) !== null){
-			Filesystem::ensureDirectory(dirname($legacy));
-			$file = Path::join($this->getConfigFolder(), basename($legacy));
-			Filesystem::atomicWrite($file, Filesystem::fileGetContents($legacy), permissionsFrom: $legacy);
-			return [$file, false];
+		if($existing !== null && (!$replace || $resource === null || basename($existing) !== strtolower(basename($resource)))){
+			return [$existing, false];
 		}
 
 		foreach($resource === null ? self::CONFIG_FILENAMES : [strtolower(basename($resource))] as $filename){

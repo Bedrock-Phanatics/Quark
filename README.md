@@ -78,14 +78,15 @@ Quark generates its configuration on first launch. Paths are relative to the ins
 | --- | --- |
 | `config/server.toml` | Server settings, including plugin loading rules under `[plugins]` |
 | `config/resource-packs.toml` | Resource pack stack and encryption policy |
-| `config/plugins/<name>/` | Plugin configuration, created when the plugin requests it |
 | `plugins/` | Plugin packages and scripts. Use `--plugins` to set a different load directory |
-| `data/` | Worlds, player saves, access database, and persistent plugin data under `data/plugins/<name>/` |
+| `data/` | Worlds, player saves, access database, and plugin configs, extracted resources, and persistent data under `data/plugins/<name>/` |
 | `resource-packs/` | Resource pack archives and their encryption keys |
 | `logs/` | Server log and rotated archives |
 | `diagnostics/` | Crash reports and profiles, created on demand |
 | `backups/` | World conversion backups, created on demand |
 | `runtime/` | Server lock |
+
+When a plugin loads after upgrading, Quark moves its old `config/plugins/<name>/` files into `data/plugins/<name>/`. It keeps the previously active config and saves any displaced configs with a `.pre-migration` suffix.
 
 [Server settings template](resources/server.toml) ? [Resource pack settings template](resources/resource-packs.toml)
 

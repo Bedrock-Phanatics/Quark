@@ -5,8 +5,8 @@ IMAGE=${1:?Usage: docker/test.sh IMAGE}
 TEST_ROOT=$(mktemp -d)
 CONTAINER="quark-smoke-$$"
 trap 'docker rm -f "$CONTAINER" >/dev/null 2>&1 || true; sudo rm -rf "$TEST_ROOT"' EXIT
-mkdir -p "$TEST_ROOT/data/data/plugins/data-test"
-printf "ready = false\nsetting = 'preserved'\n" > "$TEST_ROOT/data/data/plugins/data-test/config.toml"
+mkdir -p "$TEST_ROOT/data/config/plugins/data-test"
+printf "ready = false\nsetting = 'preserved'\n" > "$TEST_ROOT/data/config/plugins/data-test/config.toml"
 sudo chown -R 1000:1000 "$TEST_ROOT/data"
 docker run --rm --entrypoint php "$IMAGE" /usr/local/share/quark-runtime-check.php
 
@@ -25,9 +25,9 @@ run_server
 run_server -v "$TEST_ROOT/data:/data" -v "$PWD/docker/testsuite/create-data:/plugins:ro"
 grep -F 'Test passed: create-data was written' "$TEST_ROOT/server.log"
 test "$(cat "$TEST_ROOT/data/data/plugins/data-test/create-data")" = successful
-test -f "$TEST_ROOT/data/config/plugins/data-test/config.toml"
+test ! -e "$TEST_ROOT/data/config/plugins"
 test -f "$TEST_ROOT/data/config/server.toml"
 test -f "$TEST_ROOT/data/config/resource-packs.toml"
-grep -Fx 'ready = false' "$TEST_ROOT/data/data/plugins/data-test/config.toml"
+grep -Fx 'ready = true' "$TEST_ROOT/data/data/plugins/data-test/config.toml"
 run_server -v "$TEST_ROOT/data:/data" -v "$PWD/docker/testsuite/verify-data:/plugins:ro"
 grep -F 'Test passed: create-data is successful' "$TEST_ROOT/server.log"

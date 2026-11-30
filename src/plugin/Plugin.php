@@ -54,7 +54,7 @@ interface Plugin{
 	public function getDataFolder() : string;
 
 	/**
-	 * Creates and returns the plugin's configuration folder with a trailing slash.
+	 * Returns the plugin's data folder, which also stores configuration.
 	 */
 	public function getConfigFolder() : string;
 

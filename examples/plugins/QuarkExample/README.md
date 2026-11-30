@@ -8,6 +8,6 @@ To package it from the repository root:
 php -dphar.readonly=0 tests/build-plugin-phar.php examples/plugins/QuarkExample QuarkExample.phar
 ```
 
-Use `getConfig()` to load `config/plugins/QuarkExample/config.toml`. Quark copies
+Use `getConfig()` to load `data/plugins/QuarkExample/config.toml`. Quark copies
 `resources/config.toml` from the plugin package on first use. Store additional
 settings under `getConfigFolder()` and persistent files under `getDataFolder()`.

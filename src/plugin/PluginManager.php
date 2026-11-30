@@ -49,6 +49,7 @@ use function array_merge;
 use function class_exists;
 use function count;
 use function dirname;
+use function file_exists;
 use function get_class;
 use function implode;
 use function is_a;
@@ -60,10 +61,13 @@ use function is_string;
 use function is_subclass_of;
 use function iterator_to_array;
 use function realpath;
+use function rename;
+use function rmdir;
 use function sort;
 use function sprintf;
 use function str_contains;
 use function strtolower;
+use const PHP_OS_FAMILY;
 use const SORT_STRING;
 
 /**
@@ -126,7 +130,8 @@ class PluginManager{
 
 		$paths = $this->server->getFilesystemPaths();
 		$dataFolder = Path::join($paths->pluginData(), $description->getName());
-		$configFolder = Path::join($paths->pluginConfig(), $description->getName());
+		$legacyConfigRoot = Path::join($paths->config(), "plugins");
+		$legacyConfigFolder = Path::join($legacyConfigRoot, $description->getName());
 
 		$prefixed = $loader->getAccessProtocol() . $path;
 		$loader->loadPlugin($prefixed, $description);
@@ -169,6 +174,10 @@ class PluginManager{
 		}
 		try{
 			Filesystem::ensureDirectory($dataFolder);
+			if(is_dir($legacyConfigFolder) || is_link($legacyConfigFolder)){
+				$this->migratePluginConfig($legacyConfigFolder, $dataFolder);
+				@rmdir($legacyConfigRoot);
+			}
 		}catch(\RuntimeException $e){
 			$this->server->getLogger()->critical($language->translate(KnownTranslationFactory::quark_plugin_loadError(
 				$description->getName(),
@@ -208,10 +217,79 @@ class PluginManager{
 		 * @var Plugin $plugin
 		 * @see Plugin::__construct()
 		 */
-		$plugin = new $mainClass($loader, $this->server, $description, $dataFolder, $configFolder, $prefixed);
+		$plugin = new $mainClass($loader, $this->server, $description, $dataFolder, $dataFolder, $prefixed);
 		$this->plugins[$plugin->getDescription()->getName()] = $plugin;
 
 		return $plugin;
+	}
+
+	private function migratePluginConfig(string $source, string $destination) : void{
+		Filesystem::ensureDirectory($source);
+		$activeConfig = null;
+		foreach(PluginBase::CONFIG_FILENAMES as $filename){
+			$file = Path::join($source, $filename);
+			if(is_link($file) || (file_exists($file) && !is_file($file))){
+				throw new \RuntimeException("Plugin configuration must be a regular file: $file");
+			}
+			if(is_file($file)){
+				$activeConfig = $filename;
+				break;
+			}
+		}
+
+		$this->movePluginConfigFiles($source, $destination, $activeConfig);
+		if($activeConfig !== null){
+			// Install the active config last so an interrupted migration can resume.
+			foreach(PluginBase::CONFIG_FILENAMES as $filename){
+				$file = Path::join($destination, $filename);
+				if(file_exists($file) || is_link($file)){
+					$this->movePluginConfigFile($file, $file . ".pre-migration");
+				}
+				if($filename === $activeConfig){
+					break;
+				}
+			}
+			$this->movePluginConfigFile(Path::join($source, $activeConfig), Path::join($destination, $activeConfig));
+		}
+		@rmdir($source);
+	}
+
+	private function movePluginConfigFiles(string $source, string $destination, ?string $skip = null) : void{
+		Filesystem::ensureDirectory($destination);
+		foreach(new \FilesystemIterator($source) as $entry){
+			$name = $entry->getFilename();
+			if((PHP_OS_FAMILY === "Windows" ? strtolower($name) : $name) === $skip){
+				continue;
+			}
+			$from = Path::join($source, $name);
+			$to = Path::join($destination, $name);
+			if(!$entry->isLink() && $entry->isDir()){
+				if(is_link($to) || (file_exists($to) && !is_dir($to))){
+					$to = $this->unusedMigrationPath($to);
+				}
+				$this->movePluginConfigFiles($from, $to);
+				@rmdir($from);
+			}else{
+				$this->movePluginConfigFile($from, $to);
+			}
+		}
+	}
+
+	private function movePluginConfigFile(string $source, string $destination) : void{
+		if(is_link($source) || !is_file($source)){
+			throw new \RuntimeException("Plugin configuration must be a regular file: $source");
+		}
+		if(!@rename($source, $this->unusedMigrationPath($destination))){
+			throw new \RuntimeException("Cannot move plugin configuration: $source");
+		}
+	}
+
+	private function unusedMigrationPath(string $destination) : string{
+		$target = $destination;
+		for($suffix = 1; file_exists($target) || is_link($target); ++$suffix){
+			$target = $destination . ".migration-" . $suffix;
+		}
+		return $target;
 	}
 
 	/**

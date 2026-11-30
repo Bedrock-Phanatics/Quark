@@ -42,7 +42,7 @@ STUN discovers NAT mappings; TURN can relay connections when direct access fails
 `[network] port` selects the IPv4 signaling/Query or RakNet port. `port-v6` selects the IPv6 RakNet/Query port; publish that UDP port too when enabled. For RakNet-only deployments (`[transport] name = 'raknet'`), Docker can translate the external game port with `<external>:19132/udp`; NetherNet ICE ranges must remain mapped unchanged.
 
 ## Editing the server data
-The server data (e.g. `config/server.toml`, `config/resource-packs.toml`, `config/plugins/`, `data/worlds/`, and `data/plugins/`) will be stored in the host `data` folder you created above.
+The server data (e.g. `config/server.toml`, `config/resource-packs.toml`, `data/worlds/`, and plugin configs and data under `data/plugins/`) will be stored in the host `data` folder you created above.
 
 **Note: If you add new files (e.g. a world), don't forget to change the ownership of the file/folder to `1000:1000`**:
 ```

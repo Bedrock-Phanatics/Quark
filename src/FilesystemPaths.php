@@ -20,7 +20,6 @@ final class FilesystemPaths{
 		$diagnostics = Path::join($root, "diagnostics");
 		$this->paths = [
 			"config" => $config,
-			"pluginConfig" => Path::join($config, "plugins"),
 			"resourcePacksToml" => Path::join($config, "resource-packs.toml"),
 			"serverToml" => Path::join($config, "server.toml"),
 			"players" => Path::join($data, "players"),
@@ -46,7 +45,7 @@ final class FilesystemPaths{
 		}
 	}
 
-	public function pluginConfig() : string{ return $this->paths["pluginConfig"]; }
+	public function pluginConfig() : string{ return $this->pluginData(); }
 	public function resourcePacksToml() : string{ return $this->paths["resourcePacksToml"]; }
 	public function config() : string{ return $this->paths["config"]; }
 	public function serverToml() : string{ return $this->paths["serverToml"]; }
