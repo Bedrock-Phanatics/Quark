@@ -29,15 +29,19 @@ use Vow\Promise;
  * Called after worlds and POSTWORLD plugins are ready, before the server starts accepting connections.
  */
 final class ServerStartupEvent extends ServerEvent{
-	/** @var list<Promise<mixed>> */
-	private array $pending = [];
+	/** @var list<Promise<mixed>>|null */
+	private ?array $pending = [];
 
 	/**
-	 * Register work that must complete before the server accepts connections. The work must not require server ticks.
+	 * Register worker-backed work that must complete before the server accepts connections. The work must settle
+	 * without a server tick and notify the server when it completes.
 	 *
 	 * @param Promise<mixed> $completion
 	 */
 	public function waitFor(Promise $completion) : void{
+		if($this->pending === null){
+			throw new \LogicException("Startup work must be registered during ServerStartupEvent");
+		}
 		$this->pending[] = $completion;
 	}
 
@@ -46,6 +50,8 @@ final class ServerStartupEvent extends ServerEvent{
 	 * @return Promise<array<int, mixed>>
 	 */
 	public function getCompletion() : Promise{
-		return Promise::all($this->pending);
+		$pending = $this->pending ?? throw new \LogicException("Startup work has already been collected");
+		$this->pending = null;
+		return Promise::all($pending);
 	}
 }

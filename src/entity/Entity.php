@@ -1701,12 +1701,17 @@ abstract class Entity{
 
 		if(!$this->closed){
 			$this->closeInFlight = true;
-			(new EntityDespawnEvent($this))->call();
-
-			$this->onDispose();
-			$this->closed = true;
-			$this->destroyCycles();
-			$this->closeInFlight = false;
+			try{
+				try{
+					(new EntityDespawnEvent($this))->call();
+				}finally{
+					$this->onDispose();
+					$this->closed = true;
+					$this->destroyCycles();
+				}
+			}finally{
+				$this->closeInFlight = false;
+			}
 		}
 	}
 

@@ -34,6 +34,7 @@ use quark\event\HandlerListManager;
 use quark\event\RegisteredListener;
 use quark\event\world\WorldInitEvent;
 use quark\event\world\WorldLoadEvent;
+use quark\event\world\WorldUnloadEvent;
 use quark\FilesystemPaths;
 use quark\lang\Language;
 use quark\math\AxisAlignedBB;
@@ -52,6 +53,7 @@ use quark\thread\log\AttachableThreadSafeLogger;
 use quark\utils\Filesystem;
 use quark\world\format\Chunk;
 use quark\world\format\io\WorldProviderManager;
+use quark\world\format\io\WritableWorldProviderManagerEntry;
 use Symfony\Component\Filesystem\Path;
 use function file_get_contents;
 use function file_put_contents;
@@ -136,6 +138,21 @@ final class WorldManagerFilesTest extends TestCase{
 
 	public function testGeneratedWorldCompletesInitializationBeforeAsyncConsumersRun() : void{
 		$events = [];
+		$providerManager = $this->manager->getProviderManager();
+		$provider = $providerManager->getDefault();
+		$providerManager->setDefault(new WritableWorldProviderManagerEntry(
+			static fn(string $path) : bool => false,
+			$provider->fromPath(...),
+			function(string $path, string $name, WorldCreationOptions $options) use ($provider, &$events) : void{
+				$load = $this->manager->loadWorldAsync($name);
+				self::assertTrue($load->isPending());
+				$load->observe(static function(bool $loaded) use (&$events) : void{
+					self::assertTrue($loaded);
+					$events[] = "provider dependent";
+				});
+				$provider->generate($path, $name, $options);
+			}
+		));
 		$plugin = $this->createMock(Plugin::class);
 		$zone = Pulse::zone("world.test.initialize");
 		$init = new RegisteredListener(function(WorldInitEvent $event) use (&$events) : void{
@@ -158,11 +175,31 @@ final class WorldManagerFilesTest extends TestCase{
 		$loadHandlers->register($load);
 		try{
 			self::assertTrue($this->manager->generateWorld("new-world", WorldCreationOptions::create(), false));
-			self::assertSame(["init", "load", "dependent"], $events);
+			self::assertSame(["init", "load", "provider dependent", "dependent"], $events);
 			self::assertTrue($this->manager->unloadWorld($this->manager->getWorldByName("new-world") ?? self::fail("Missing world")));
 		}finally{
 			$loadHandlers->unregister($load);
 			$initHandlers->unregister($init);
+		}
+	}
+
+	public function testUnloadEventCannotRecursivelyUnloadTheSameWorld() : void{
+		self::assertTrue($this->manager->generateWorld("unload", WorldCreationOptions::create(), false));
+		$world = $this->manager->getWorldByName("unload") ?? self::fail("Missing world");
+		$recursiveUnload = null;
+		$listener = new RegisteredListener(function(WorldUnloadEvent $event) use (&$recursiveUnload) : void{
+			$recursiveUnload = $this->manager->unloadWorld($event->getWorld(), true);
+			throw new \RuntimeException("Unload listener failed");
+		}, EventPriority::NORMAL, $this->createMock(Plugin::class), false, Pulse::zone("world.test.unload"));
+		$list = HandlerListManager::global()->getListFor(WorldUnloadEvent::class);
+		$list->register($listener);
+		try{
+			self::assertTrue($this->manager->unloadWorld($world, true));
+			self::assertFalse($recursiveUnload);
+			self::assertFalse($world->isLoaded());
+			self::assertNull($this->manager->getWorldByName("unload"));
+		}finally{
+			$list->unregister($listener);
 		}
 	}
 

@@ -481,6 +481,7 @@ class World implements ChunkManager{
 	private bool $doingTick = false;
 
 	private bool $unloaded = false;
+	private bool $unloading = false;
 	/**
 	 * @var \Closure[]
 	 * @phpstan-var array<int, \Closure() : void>
@@ -687,7 +688,7 @@ class World implements ChunkManager{
 		/** @var list<int|string> $disabledRandomTickBlocks */
 		$disabledRandomTickBlocks = $cfg->getProperty(YmlServerProperties::CHUNKS_DISABLED_RANDOM_TICK_BLOCKS, []);
 		$this->disabledRandomTickBlocks = $disabledRandomTickBlocks;
-		$this->maxConcurrentChunkPopulationTasks = $cfg->getPropertyInt(YmlServerProperties::CHUNKS_POPULATION_QUEUE_SIZE, 32);
+		$this->maxConcurrentChunkPopulationTasks = max(1, $cfg->getPropertyInt(YmlServerProperties::CHUNKS_POPULATION_QUEUE_SIZE, 32));
 		$activationRange = max(0, min(self::MAX_ACTIVATION_RANGE, $cfg->getPropertyInt(YmlServerProperties::ENTITIES_ACTIVATION_RANGE, 0)));
 		$this->activationChunkRadius = intdiv($activationRange + Chunk::EDGE_LENGTH - 1, Chunk::EDGE_LENGTH);
 		$this->inactiveTickInterval = max(1, $cfg->getPropertyInt(YmlServerProperties::ENTITIES_INACTIVE_TICK_INTERVAL, 20));
@@ -801,9 +802,10 @@ class World implements ChunkManager{
 	 * @internal
 	 */
 	public function onUnload() : void{
-		if($this->unloaded){
-			throw new \LogicException("Tried to close a world which is already closed");
+		if($this->unloaded || $this->unloading){
+			throw new \LogicException("Tried to close a world which is already closing or closed");
 		}
+		$this->unloading = true;
 
 		//a failing callback or chunk must not cost the rest of the world its save, or leave the provider open.
 		//Callbacks belong to plugins and don't touch the save, so their failures are only logged.
@@ -816,6 +818,20 @@ class World implements ChunkManager{
 		}
 		$failure = null;
 		$this->unloadCallbacks = [];
+
+		$populationRequests = $this->chunkPopulationRequestMap;
+		$this->chunkPopulationRequestMap = [];
+		foreach($populationRequests as $deferred){
+			try{
+				$deferred->cancel(new CancelledException("World was unloaded"));
+			}catch(\Throwable $error){
+				$this->logger->logException($error);
+			}
+		}
+		unset($populationRequests, $deferred);
+		$this->chunkPopulationRequestQueue = new \SplQueue();
+		$this->chunkPopulationRequestQueueIndex = [];
+		$this->activeChunkPopulationTasks = [];
 
 		foreach($this->chunks as $chunkHash => $chunk){
 			self::getXZ($chunkHash, $chunkX, $chunkZ);
@@ -852,14 +868,24 @@ class World implements ChunkManager{
 				if(!$entity->isFlaggedForDespawn()){
 					$leakedEntities++;
 				}
-				$entity->close();
+				try{
+					$entity->close();
+				}catch(\Throwable $error){
+					$this->logger->logException($error);
+					$failure ??= $error;
+				}
 			}
 			if($leakedEntities !== 0 && !isset($this->chunks[$chunkHash])){
 				$this->logger->warning("$leakedEntities leaked entities found in ungenerated chunk $chunkX $chunkZ during unload, they won't be saved!");
 			}
 		}
 
-		$this->generatorExecutor->shutdown();
+		try{
+			$this->generatorExecutor->shutdown();
+		}catch(\Throwable $e){
+			$this->logger->logException($e);
+			$failure ??= $e;
+		}
 
 		try{
 			$this->provider->close();
@@ -868,6 +894,8 @@ class World implements ChunkManager{
 			$failure ??= $e;
 		}
 		$this->metadata?->close();
+		$this->chunkLoaders = [];
+		$this->chunkLock = [];
 		$this->registeredTickingChunks = [];
 		$this->recheckTickingChunks = [];
 		$this->validTickingChunks = [];
@@ -4632,7 +4660,7 @@ class World implements ChunkManager{
 	 * @phpstan-return Promise<Chunk>|null
 	 */
 	private function checkChunkPopulationPreconditions(int $chunkX, int $chunkZ, int $chunkHash) : ?Promise{
-		if(!$this->isLoaded()){
+		if($this->unloading || !$this->isLoaded()){
 			return Promise::rejected(new CancelledException("World was unloaded"));
 		}
 		$deferred = $this->chunkPopulationRequestMap[$chunkHash] ?? null;
@@ -4649,7 +4677,7 @@ class World implements ChunkManager{
 			}finally{
 				$this->unregisterChunkLoader($temporaryChunkLoader, $chunkX, $chunkZ);
 			}
-			if(!$this->isLoaded()){
+			if($this->unloading || !$this->isLoaded()){
 				return Promise::rejected(new CancelledException("World was unloaded"));
 			}
 			$deferred = $this->chunkPopulationRequestMap[$chunkHash] ?? null;
@@ -4732,30 +4760,40 @@ class World implements ChunkManager{
 			$chunkPopulationLockId = new ChunkLockId();
 
 			$temporaryChunkLoader = new ChunkLoader();
-			for($xx = -1; $xx <= 1; ++$xx){
-				for($zz = -1; $zz <= 1; ++$zz){
-					$this->lockChunk($chunkX + $xx, $chunkZ + $zz, $chunkPopulationLockId);
-					$this->registerChunkLoader($temporaryChunkLoader, $chunkX + $xx, $chunkZ + $zz);
-				}
-			}
-
-			$centerChunk = $this->loadChunk($chunkX, $chunkZ);
-			$adjacentChunks = $this->getAdjacentChunks($chunkX, $chunkZ);
-
-			$this->generatorExecutor->populate(
-				$chunkX,
-				$chunkZ,
-				$centerChunk,
-				$adjacentChunks,
-				function(Chunk|\Throwable $centerChunk, array $adjacentChunks) use ($chunkPopulationLockId, $chunkX, $chunkZ, $temporaryChunkLoader) : void{
-					if(!$this->isLoaded()){
-						return;
+			try{
+				for($xx = -1; $xx <= 1; ++$xx){
+					for($zz = -1; $zz <= 1; ++$zz){
+						$this->lockChunk($chunkX + $xx, $chunkZ + $zz, $chunkPopulationLockId);
+						$this->registerChunkLoader($temporaryChunkLoader, $chunkX + $xx, $chunkZ + $zz);
+						if(!$this->isLoaded()){
+							return $deferred->promise;
+						}
 					}
-
-					$this->generateChunkCallback($chunkPopulationLockId, $chunkX, $chunkZ, $centerChunk, $adjacentChunks, $temporaryChunkLoader);
 				}
-			);
 
+				$centerChunk = $this->loadChunk($chunkX, $chunkZ);
+				$adjacentChunks = $this->getAdjacentChunks($chunkX, $chunkZ);
+
+				$this->generatorExecutor->populate(
+					$chunkX,
+					$chunkZ,
+					$centerChunk,
+					$adjacentChunks,
+					function(Chunk|\Throwable $centerChunk, array $adjacentChunks) use ($chunkPopulationLockId, $chunkX, $chunkZ, $temporaryChunkLoader) : void{
+						if(!$this->isLoaded()){
+							return;
+						}
+
+						$this->generateChunkCallback($chunkPopulationLockId, $chunkX, $chunkZ, $centerChunk, $adjacentChunks, $temporaryChunkLoader);
+					}
+				);
+
+			}catch(\Throwable $e){
+				if(!$this->isLoaded() || !isset($this->activeChunkPopulationTasks[$chunkHash])){
+					throw $e;
+				}
+				$this->generateChunkCallback($chunkPopulationLockId, $chunkX, $chunkZ, $e, [], $temporaryChunkLoader);
+			}
 			return $deferred->promise;
 		}finally{
 			$pulse->stop($scope);
@@ -4837,20 +4875,24 @@ class World implements ChunkManager{
 		if(!$this->isLoaded()){
 			return;
 		}
-		if($active && $deferred !== null && ($this->chunkPopulationRequestMap[$index] ?? null) === $deferred){
-			if($dirty){
-				$this->addChunkHashToPopulationRequestQueue($index);
-			}else{
-				unset($this->chunkPopulationRequestMap[$index]);
-				if($chunk instanceof \Throwable){
-					$this->logger->error("Failed to populate chunk x=$x,z=$z: " . $chunk->getMessage());
-					$deferred->reject($chunk);
-				}elseif(($this->chunks[$index] ?? null) === $chunk){
-					$deferred->resolve($chunk);
+		try{
+			if($active && $deferred !== null && ($this->chunkPopulationRequestMap[$index] ?? null) === $deferred){
+				if($dirty){
+					$this->addChunkHashToPopulationRequestQueue($index);
 				}else{
-					$deferred->cancel(new CancelledException("Chunk changed during population"));
+					unset($this->chunkPopulationRequestMap[$index]);
+					if($chunk instanceof \Throwable){
+						$this->logger->error("Failed to populate chunk x=$x,z=$z: " . $chunk->getMessage());
+						$deferred->reject($chunk);
+					}elseif(($this->chunks[$index] ?? null) === $chunk){
+						$deferred->resolve($chunk);
+					}else{
+						$deferred->cancel(new CancelledException("Chunk changed during population"));
+					}
 				}
 			}
+		}catch(\Throwable $error){
+			$this->logger->logException($error);
 		}
 		$this->drainPopulationRequestQueue();
 	}

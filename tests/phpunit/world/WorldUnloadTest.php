@@ -26,11 +26,13 @@ namespace quark\world;
 use PHPUnit\Framework\TestCase;
 use quark\entity\Location;
 use quark\entity\object\ItemEntity;
+use quark\event\entity\EntityDespawnEvent;
 use quark\event\EventPriority;
 use quark\event\HandlerListManager;
 use quark\event\RegisteredListener;
 use quark\event\world\ChunkUnloadEvent;
 use quark\item\VanillaItems;
+use quark\math\Vector3;
 use quark\plugin\Plugin;
 use quark\pulse\Pulse;
 use quark\world\format\io\ChunkData;
@@ -38,6 +40,7 @@ use quark\world\format\io\WorldData;
 use quark\world\format\io\WritableWorldProvider;
 use quark\world\generator\executor\GeneratorExecutor;
 use quark\world\redstone\RedstoneHarness;
+use function array_values;
 use function count;
 
 final class WorldUnloadTest extends TestCase{
@@ -53,15 +56,18 @@ final class WorldUnloadTest extends TestCase{
 		HandlerListManager::global()->unregisterAll($this->plugin);
 	}
 
-	private function world() : World{
+	private function world(?GeneratorExecutor $executor = null) : World{
 		$world = (new RedstoneHarness(0))->world;
 		$provider = $this->createMock(WritableWorldProvider::class);
-		$provider->method("getWorldData")->willReturn($this->createMock(WorldData::class));
+		$data = $this->createMock(WorldData::class);
+		$data->method("getSpawn")->willReturn(new Vector3(0, 64, 0));
+		$provider->method("getWorldData")->willReturn($data);
 		$provider->method("saveChunk")->willReturnCallback(function(int $x, int $z, ChunkData $data) : void{
 			$this->savedEntities[World::chunkHash($x, $z)] = count($data->getEntityNBT());
 		});
 		(new \ReflectionProperty(World::class, "provider"))->setValue($world, $provider);
-		(new \ReflectionProperty(World::class, "generatorExecutor"))->setValue($world, $this->createMock(GeneratorExecutor::class));
+		(new \ReflectionProperty(World::class, "generatorExecutor"))->setValue($world, $executor ?? $this->createMock(GeneratorExecutor::class));
+		(new \ReflectionProperty(World::class, "chunkPopulationRequestQueue"))->setValue($world, new \SplQueue());
 		(new \ReflectionProperty(World::class, "time"))->setValue($world, 0);
 		(new \ReflectionProperty(World::class, "weatherDuration"))->setValue($world, 0);
 		(new ItemEntity(new Location(0.5, 1, 0.5, $world, 0, 0), VanillaItems::STICK()))->spawnToAll();
@@ -109,5 +115,50 @@ final class WorldUnloadTest extends TestCase{
 
 		self::assertSame([World::chunkHash(0, 0) => 1], $this->savedEntities);
 		self::assertFalse($world->isLoaded());
+	}
+
+	public function testWorldUnloadCancelsPopulationWithoutLoadedTerrain() : void{
+		$world = $this->world();
+		$world->lockChunk(5, 5, new ChunkLockId());
+		$population = $world->orderChunkPopulation(5, 5, null);
+		self::assertTrue($population->isPending());
+		$world->onUnload();
+		self::assertInstanceOf(\Vow\CancelledException::class, $population->reason());
+		self::assertSame([], $world->getChunkLoaders(5, 5));
+	}
+
+	public function testFailedPopulationSubmissionReleasesLocksAndLoaders() : void{
+		$executor = $this->createMock(GeneratorExecutor::class);
+		$error = new \RuntimeException("Worker unavailable");
+		$executor->expects(self::exactly(2))->method("populate")->willThrowException($error);
+		$world = $this->world($executor);
+
+		self::assertSame($error, $world->orderChunkPopulation(5, 5, null)->reason());
+		self::assertFalse($world->isChunkLocked(5, 5));
+		self::assertSame([], $world->getChunkLoaders(5, 5));
+		self::assertSame($error, $world->orderChunkPopulation(5, 5, null)->reason());
+		$world->onUnload();
+	}
+
+	public function testThrowingDespawnListenerDoesNotLeaveEntityRegistered() : void{
+		$world = $this->world();
+		$entity = array_values($world->getEntities())[0];
+		$error = new \RuntimeException("Despawn listener failed");
+		HandlerListManager::global()->getListFor(EntityDespawnEvent::class)->register(new RegisteredListener(
+			static fn(EntityDespawnEvent $event) => throw $error,
+			EventPriority::NORMAL,
+			$this->plugin,
+			false,
+			Pulse::zone("world.test.despawn")
+		));
+		try{
+			$entity->close();
+			self::fail("Expected the listener failure");
+		}catch(\RuntimeException $e){
+			self::assertSame($error, $e);
+		}
+		self::assertTrue($entity->isClosed());
+		self::assertSame([], $world->getEntities());
+		$world->onUnload();
 	}
 }

@@ -492,9 +492,15 @@ final class WorldMigrationTest extends TestCase{
 		$manager = $this->manager();
 		$manager->setMigrationMode(WorldMigration::MODE_AUTOMATIC);
 		$done = null;
+		$joinedOnSubmit = null;
+		$this->onTaskSubmitted = static function() use ($manager, &$joinedOnSubmit) : void{
+			$joinedOnSubmit = $manager->loadWorldAsync("world");
+		};
 		$manager->convertWorld("world", "ZigriteDB")->observe(function(array $result) use (&$done) : void{ $done = $result; }, fn(\Throwable $e) => self::fail($e->getMessage()));
+		$this->onTaskSubmitted = null;
 		self::assertFalse($manager->loadWorld("world"));
 		$load = $manager->loadWorldAsync("world");
+		self::assertSame($load, $joinedOnSubmit);
 		self::assertTrue($load->isPending());
 		self::assertSame($load, $manager->loadWorldAsync("world"));
 		self::assertCount(1, $this->tasks);
