@@ -25,16 +25,23 @@ namespace quark\world;
 
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
+use pocketmine\nbt\tag\CompoundTag;
 use pocketmine\network\mcpe\protocol\BlockActorDataPacket;
 use pocketmine\network\mcpe\protocol\UpdateBlockPacket;
+use pocketmine\world\format\PalettedBlockArray;
+use quark\block\Block;
+use quark\block\tile\Beacon as TileBeacon;
 use quark\block\tile\Chest as TileChest;
 use quark\block\VanillaBlocks;
+use quark\data\bedrock\BiomeIds;
 use quark\entity\Entity;
+use quark\item\VanillaItems;
 use quark\math\AxisAlignedBB;
 use quark\math\Vector3;
 use quark\network\mcpe\convert\TypeConverter;
 use quark\player\Player;
 use quark\world\format\Chunk;
+use quark\world\format\SubChunk;
 use quark\world\redstone\RedstoneHarness;
 use function array_map;
 use function count;
@@ -124,6 +131,64 @@ final class WorldBlockUpdateTest extends TestCase{
 		$this->world->setBlockAt(3, 64, 3, VanillaBlocks::STONE(), false);
 		self::assertSame([], $this->sendChangedBlocks());
 		self::assertSame(0, $this->pendingChanges());
+	}
+
+	public function testRemovingWaterloggedBlockSynchronizesBothLayersAfterCompaction() : void{
+		$water = VanillaBlocks::WATER()->getStateId();
+		$stair = VanillaBlocks::OAK_STAIRS()->getStateId();
+		$primary = new PalettedBlockArray(Block::EMPTY_STATE_ID);
+		$secondary = new PalettedBlockArray(Block::EMPTY_STATE_ID);
+		$primary->set(3, 15, 7, $stair);
+		$secondary->set(3, 15, 7, $water);
+		$chunk = $this->world->getChunk(0, 0) ?? self::fail();
+		$sub = new SubChunk(Block::EMPTY_STATE_ID, $primary, $secondary, new PalettedBlockArray(BiomeIds::OCEAN));
+		$chunk->setSubChunk(-1, $sub);
+		$translator = TypeConverter::getInstance()->getBlockTranslator();
+
+		$packets = $this->world->createBlockUpdatePackets([new Vector3(3, -1, 7)]);
+		self::assertCount(2, $packets);
+		self::assertInstanceOf(UpdateBlockPacket::class, $packets[1]);
+		self::assertSame(UpdateBlockPacket::DATA_LAYER_LIQUID, $packets[1]->dataLayerId);
+		self::assertSame($translator->internalIdToNetworkId($water), $packets[1]->blockRuntimeId);
+
+		$this->world->setBlockAt(3, -1, 7, VanillaBlocks::AIR(), false);
+		self::assertSame($water, $this->world->getBlockAt(3, -1, 7)->getStateId());
+		$sub->collectGarbage();
+		self::assertNull($sub->getBlockLayer1());
+		$packets = $this->world->createBlockUpdatePackets([new Vector3(3, -1, 7)]);
+		self::assertCount(2, $packets);
+		self::assertInstanceOf(UpdateBlockPacket::class, $packets[0]);
+		self::assertSame($translator->internalIdToNetworkId($water), $packets[0]->blockRuntimeId);
+		self::assertInstanceOf(UpdateBlockPacket::class, $packets[1]);
+		self::assertSame(UpdateBlockPacket::DATA_LAYER_LIQUID, $packets[1]->dataLayerId);
+		self::assertSame($translator->internalIdToNetworkId(Block::EMPTY_STATE_ID), $packets[1]->blockRuntimeId);
+	}
+
+	public function testBreakingBeaconRemovesItsBlockActorAndSendsAir() : void{
+		$position = new Vector3(5, 70, 9);
+		$this->world->setBlock($position, VanillaBlocks::BEACON(), false);
+		self::assertInstanceOf(TileBeacon::class, $this->world->getTile($position));
+		$this->viewer->method("isCreative")->willReturn(true);
+		$item = VanillaItems::AIR();
+		self::assertTrue($this->world->useBreakOn($position, $item, $this->viewer));
+		self::assertNull($this->world->getTile($position));
+		self::assertSame(Block::EMPTY_STATE_ID, $this->world->getBlock($position)->getStateId());
+		$air = TypeConverter::getInstance()->getBlockTranslator()->internalIdToNetworkId(Block::EMPTY_STATE_ID);
+		self::assertSame([World::chunkHash(0, 0) => ["5:70:9=$air"]], $this->sendChangedBlocks());
+	}
+
+	public function testReplacingChunkRetainsUnloadedTilesOnce() : void{
+		$this->world->registerChunkLoader(new ChunkLoader(), 0, 0, false);
+		$chunk = $this->world->getChunk(0, 0) ?? self::fail();
+		$nbt = CompoundTag::create()->setString("id", "FutureBlockActor");
+		$chunk->retainUnloadedTileNBT($nbt);
+		$replacement = $chunk->cloneTerrain();
+		$this->world->setChunk(0, 0, $replacement);
+		self::assertSame([$nbt], $replacement->getUnloadedTileNBT());
+
+		$generated = new Chunk([], true);
+		$this->world->setChunk(0, 0, $generated);
+		self::assertSame([$nbt], $generated->getUnloadedTileNBT());
 	}
 
 	public function testLargeChangeResendsChunkAndKeepsChangesMadeMeanwhile() : void{

@@ -25,6 +25,7 @@ namespace quark\block\tile;
 
 use PHPUnit\Framework\TestCase;
 use pocketmine\nbt\tag\CompoundTag;
+use quark\block\RuntimeBlockStateRegistry;
 use quark\block\tile\dispenser\Dispenser;
 use quark\block\tile\dispenser\Dropper;
 use quark\block\VanillaBlocks;
@@ -37,6 +38,7 @@ use quark\world\format\io\ChunkData;
 use quark\world\format\io\WritableWorldProvider;
 use quark\world\Position;
 use quark\world\World;
+use quark\world\WorldPulse;
 use function gc_disable;
 use function gc_enable;
 
@@ -123,6 +125,51 @@ final class PositionlessTileTest extends TestCase{
 		(new \ReflectionMethod(World::class, "saveChunk"))->invoke($world, 0, 0, World::chunkHash(0, 0), $chunk);
 		self::assertCount(1, $saved);
 		self::assertSame([4, -10, 9], [$saved[0]->getInt(Tile::TAG_X), $saved[0]->getInt(Tile::TAG_Y), $saved[0]->getInt(Tile::TAG_Z)]);
+	}
+
+	public function testTileLoadingKeepsChunkOwnershipAndPreservesOriginalNBT() : void{
+		$world = $this->world();
+		(new \ReflectionProperty(World::class, "folderName"))->setValue($world, "Tile loading test");
+		$world->pulse = new WorldPulse($world);
+		(new \ReflectionProperty(World::class, "logger"))->setValue($world, new \PrefixedLogger(\GlobalLogger::get(), "Tile loading test"));
+		(new \ReflectionProperty(World::class, "blockStateRegistry"))->setValue($world, RuntimeBlockStateRegistry::getInstance());
+		$chunk = $world->getChunk(0, 0);
+		self::assertNotNull($chunk);
+		$chunk->setBlockStateId(1, 64, 2, VanillaBlocks::STONE()->getStateId());
+		$chunk->setBlockStateId(4, 64, 5, VanillaBlocks::BEACON()->getStateId());
+		$beacon = CompoundTag::create()->setString("id", "Beacon")
+			->setInt("x", 4)->setInt("y", 64)->setInt("z", 5)->setInt("primary", 1)->setInt("secondary", 10)->setByte("isMovable", 1);
+		$misplaced = (clone $beacon)->setInt("x", 17)->setInt("z", 2);
+		$unknown = (clone $beacon)->setString("id", "FutureBlockActor")->setInt("x", 6);
+		$nbt = [$beacon, $misplaced, $unknown];
+		$input = new ChunkData($chunk->getSubChunks(), true, [], $nbt);
+		(new \ReflectionMethod(World::class, "initChunk"))->invoke($world, 0, 0, $input, $chunk);
+
+		self::assertSame(VanillaBlocks::STONE()->getStateId(), $chunk->getBlockStateId(1, 64, 2));
+		self::assertNull($chunk->getTile(1, 64, 2));
+		$tile = $chunk->getTile(4, 64, 5);
+		self::assertInstanceOf(Beacon::class, $tile);
+		self::assertTrue($tile->getBlock()->getBreakInfo()->isBreakable());
+
+		$provider = $this->createMock(WritableWorldProvider::class);
+		$provider->expects(self::once())->method("saveChunk")->willReturnCallback(static function(int $x, int $z, ChunkData $data) use ($nbt) : void{
+			self::assertCount(3, $data->getTileNBT());
+			foreach($data->getTileNBT() as $i => $saved){
+				self::assertTrue($nbt[$i]->equals($saved));
+			}
+		});
+		(new \ReflectionProperty(World::class, "provider"))->setValue($world, $provider);
+		(new \ReflectionMethod(World::class, "saveChunk"))->invoke($world, 0, 0, World::chunkHash(0, 0), $chunk);
+
+		$cached = $tile->getSerializedSpawnCompound();
+		$tile->setPrimaryEffect(5);
+		$tile->setSecondaryEffect(6);
+		$root = $tile->getSerializedSpawnCompound()->getRoot();
+		self::assertInstanceOf(CompoundTag::class, $root);
+		self::assertSame(5, $root->getInt("primary"));
+		self::assertSame(6, $root->getInt("secondary"));
+		self::assertNotSame($cached, $tile->getSerializedSpawnCompound());
+		$tile->close();
 	}
 
 	public function testChestDropsAPairThatIsNoLongerAdjacent() : void{

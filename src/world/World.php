@@ -49,6 +49,7 @@ use pocketmine\world\format\LightArray;
 use quark\block\Air;
 use quark\block\Block;
 use quark\block\BlockTypeIds;
+use quark\block\Liquid;
 use quark\block\RuntimeBlockStateRegistry;
 use quark\block\tile\Spawnable;
 use quark\block\tile\Tile;
@@ -390,7 +391,7 @@ class World implements ChunkManager{
 	 */
 	private array $knownUngeneratedChunks = [];
 
-	/** @phpstan-var array<ChunkPosHash, array<ChunkBlockPosHash, true>> */
+	/** @phpstan-var array<ChunkPosHash, array<ChunkBlockPosHash, bool>> Whether the secondary layer also changed. */
 	private array $changedBlocks = [];
 
 	/** @phpstan-var ReversePriorityQueue<int|float, Vector3> */
@@ -1457,16 +1458,18 @@ class World implements ChunkManager{
 			$y = $b->getFloorY();
 			$z = $b->getFloorZ();
 			//an unloaded chunk reads as air, which would punch holes into a released chunk the client still shows
-			$chunk = $this->chunks[World::chunkHash($x >> Chunk::COORD_BIT_SIZE, $z >> Chunk::COORD_BIT_SIZE)] ?? null;
+			$chunkHash = World::chunkHash($x >> Chunk::COORD_BIT_SIZE, $z >> Chunk::COORD_BIT_SIZE);
+			$chunk = $this->chunks[$chunkHash] ?? null;
 			if($chunk !== null){
-				$this->addBlockUpdatePackets($packets, $blockTranslator, $chunk, $x, $y, $z);
+				$secondaryChanged = $this->changedBlocks[$chunkHash][World::chunkBlockHash($x, $y, $z)] ?? false;
+				$this->addBlockUpdatePackets($packets, $blockTranslator, $chunk, $x, $y, $z, $secondaryChanged);
 			}
 		}
 		return $packets;
 	}
 
 	/**
-	 * @phpstan-param array<ChunkBlockPosHash, true> $blocks
+	 * @phpstan-param array<ChunkBlockPosHash, bool> $blocks
 	 * @phpstan-return list<ClientboundPacket>
 	 */
 	private function createChunkBlockUpdatePackets(int $chunkX, int $chunkZ, Chunk $chunk, array $blocks) : array{
@@ -1474,8 +1477,16 @@ class World implements ChunkManager{
 		$blockTranslator = TypeConverter::getInstance()->getBlockTranslator();
 		$baseX = $chunkX << Chunk::COORD_BIT_SIZE;
 		$baseZ = $chunkZ << Chunk::COORD_BIT_SIZE;
-		foreach($blocks as $hash => $_){
-			$this->addBlockUpdatePackets($packets, $blockTranslator, $chunk, $baseX | ($hash & Chunk::COORD_MASK), $hash >> (2 * Chunk::COORD_BIT_SIZE), $baseZ | (($hash >> Chunk::COORD_BIT_SIZE) & Chunk::COORD_MASK));
+		foreach($blocks as $hash => $secondaryChanged){
+			$this->addBlockUpdatePackets(
+				$packets,
+				$blockTranslator,
+				$chunk,
+				$baseX | ($hash & Chunk::COORD_MASK),
+				$hash >> (2 * Chunk::COORD_BIT_SIZE),
+				$baseZ | (($hash >> Chunk::COORD_BIT_SIZE) & Chunk::COORD_MASK),
+				$secondaryChanged
+			);
 		}
 		return $packets;
 	}
@@ -1484,7 +1495,7 @@ class World implements ChunkManager{
 	 * @phpstan-param list<ClientboundPacket> $packets
 	 * @phpstan-param-out list<ClientboundPacket> $packets
 	 */
-	private function addBlockUpdatePackets(array &$packets, BlockTranslator $blockTranslator, Chunk $chunk, int $x, int $y, int $z) : void{
+	private function addBlockUpdatePackets(array &$packets, BlockTranslator $blockTranslator, Chunk $chunk, int $x, int $y, int $z, bool $secondaryChanged) : void{
 		$fullBlock = $this->getBlockAt($x, $y, $z);
 		$blockPosition = new BlockPosition($x, $y, $z);
 
@@ -1512,6 +1523,16 @@ class World implements ChunkManager{
 			UpdateBlockPacket::FLAG_NETWORK,
 			UpdateBlockPacket::DATA_LAYER_NORMAL
 		);
+		$sub = $chunk->getSubChunks()[$y >> Chunk::COORD_BIT_SIZE] ?? null;
+		$secondary = $sub?->getBlockLayer1()?->get($x & Chunk::COORD_MASK, $y & Chunk::COORD_MASK, $z & Chunk::COORD_MASK) ?? Block::EMPTY_STATE_ID;
+		if($secondaryChanged || $secondary !== Block::EMPTY_STATE_ID){
+			$packets[] = UpdateBlockPacket::create(
+				$blockPosition,
+				$blockTranslator->internalIdToNetworkId($secondary),
+				UpdateBlockPacket::FLAG_NETWORK,
+				UpdateBlockPacket::DATA_LAYER_LIQUID
+			);
+		}
 
 		if($tile instanceof Spawnable){
 			$packets[] = BlockActorDataPacket::create($blockPosition, $tile->getSerializedSpawnCompound());
@@ -2003,11 +2024,12 @@ class World implements ChunkManager{
 		$tiles = [];
 		foreach($chunk->getTiles() as $tile){
 			$pos = $tile->getPosition();
-			$tiles[] = $tile->saveNBT()
+			$tiles[] = $tile->saveNBTForDisk()
 				->setInt(Tile::TAG_X, $pos->getFloorX())
 				->setInt(Tile::TAG_Y, $pos->getFloorY())
 				->setInt(Tile::TAG_Z, $pos->getFloorZ());
 		}
+		array_push($tiles, ...$chunk->getUnloadedTileNBT());
 		$state = self::chunkSaveState($chunk->isPopulated(), $entities, $tiles);
 		//the metadata record is only written when it changed: rewriting an absent one would leave a deletion behind
 		//in LevelDB for every chunk, slowing every later load
@@ -3021,8 +3043,24 @@ class World implements ChunkManager{
 		$block = clone $block;
 		$block->position($this, $x, $y, $z);
 		$localX = $x & Chunk::COORD_MASK;
+		$localY = $y & Chunk::COORD_MASK;
 		$localZ = $z & Chunk::COORD_MASK;
-		$previousStateId = $chunk->getBlockStateId($localX, $y, $localZ);
+		$sub = $chunk->getSubChunk($y >> Chunk::COORD_BIT_SIZE);
+		$previousStateId = $sub->getBlockStateId($localX, $localY, $localZ);
+		$secondaryChanged = false;
+		if(($previousStateId >> Block::INTERNAL_STATE_DATA_BITS) !== $block->getTypeId()){
+			$chunk->discardUnloadedTileNBTAt($x, $y, $z);
+			$secondary = $sub->getBlockLayer1()?->get($localX, $localY, $localZ) ?? Block::EMPTY_STATE_ID;
+			if($secondary !== Block::EMPTY_STATE_ID && ($liquid = $this->blockStateRegistry->fromStateId($secondary)) instanceof Liquid){
+				$sub->clearSecondaryBlock($localX, $localY, $localZ);
+				$secondaryChanged = true;
+				if($stateId === Block::EMPTY_STATE_ID){
+					$block = $liquid;
+					$block->position($this, $x, $y, $z);
+					$stateId = $secondary;
+				}
+			}
+		}
 		$chunk->setBlockStateId($localX, $y, $localZ, $stateId);
 		$this->metadata?->onBlockChanged($chunkHash, $x, $y, $z, $previousStateId, $stateId);
 		if(isset($this->randomTickSubChunks[$chunkHash], $this->randomTickBlocks[$stateId])){
@@ -3045,7 +3083,7 @@ class World implements ChunkManager{
 		//neighbours too, since their shapes may connect to this block
 		$this->collisionRegion->invalidateBlock($x, $y, $z);
 
-		$this->changedBlocks[$chunkHash][$relativeBlockHash] = true;
+		$this->changedBlocks[$chunkHash][$relativeBlockHash] = $secondaryChanged || ($this->changedBlocks[$chunkHash][$relativeBlockHash] ?? false);
 
 		foreach($this->chunkListeners[$chunkHash] ?? [] as $listener){
 			$listener->onBlockChanged($x, $y, $z);
@@ -3643,6 +3681,11 @@ class World implements ChunkManager{
 		$oldChunk = $this->loadChunk($chunkX, $chunkZ);
 		$this->unlockChunk($chunkX, $chunkZ, null);
 		if($oldChunk !== null && $oldChunk !== $chunk){
+			if($chunk->getUnloadedTileNBT() === []){
+				foreach($oldChunk->getUnloadedTileNBT() as $nbt){
+					$chunk->retainUnloadedTileNBT($nbt);
+				}
+			}
 			$deletedTiles = 0;
 			$transferredTiles = 0;
 			foreach($oldChunk->getTiles() as $oldTile){
@@ -4108,46 +4151,60 @@ class World implements ChunkManager{
 			$syncChunkLoadTileEntitiesScope = $this->pulse->syncChunkLoadTileEntities->start();
 			$tileFactory = TileFactory::getInstance();
 
-			$deletedTiles = [];
+			$unloadedTiles = [];
 			foreach($chunkData->getTileNBT() as $k => $nbt){
 				try{
 					$tilePosition = new Vector3($nbt->getInt(Tile::TAG_X), $nbt->getInt(Tile::TAG_Y), $nbt->getInt(Tile::TAG_Z));
+					$x = $tilePosition->getFloorX();
+					$y = $tilePosition->getFloorY();
+					$z = $tilePosition->getFloorZ();
+					if(($x >> Chunk::COORD_BIT_SIZE) !== $chunkX || ($z >> Chunk::COORD_BIT_SIZE) !== $chunkZ || !$this->isInWorld($x, $y, $z)){
+						$logger->error("Ignoring tile outside its saved chunk or world bounds at x=$x,y=$y,z=$z");
+						$chunk->retainUnloadedTileNBT($nbt);
+						continue;
+					}
+					if($chunk->getTile($x & Chunk::COORD_MASK, $y, $z & Chunk::COORD_MASK) !== null){
+						$logger->error("Cannot add tile at x=$x,y=$y,z=$z: Another tile is already at that position");
+						continue;
+					}
 					$tile = $tileFactory->createFromData($nbt);
 				}catch(SavedDataLoadingException|NbtException $e){
 					$logger->error("Bad tile entity data at list position $k: " . $e->getMessage());
 					$logger->logException($e);
+					$chunk->retainUnloadedTileNBT($nbt);
 					continue;
 				}
 				if($tile === null){
 					$saveId = $nbt->getString("id", "<unknown>");
-					$deletedTiles[$saveId] = ($deletedTiles[$saveId] ?? 0) + 1;
+					$unloadedTiles[$saveId] = ($unloadedTiles[$saveId] ?? 0) + 1;
+					$chunk->retainUnloadedTileNBT($nbt);
 					continue;
 				}
 
-				if(!$this->isChunkLoaded($tilePosition->getFloorX() >> Chunk::COORD_BIT_SIZE, $tilePosition->getFloorZ() >> Chunk::COORD_BIT_SIZE)){
-					$logger->error("Found tile saved on wrong chunk - unable to fix due to correct chunk not loaded");
-				}elseif(!$this->isInWorld($tilePosition->getFloorX(), $tilePosition->getFloorY(), $tilePosition->getFloorZ())){
-					$logger->error("Cannot add tile with position outside the world bounds: x=$tilePosition->x,y=$tilePosition->y,z=$tilePosition->z");
-				}elseif($this->getTile($tilePosition) !== null){
-					$logger->error("Cannot add tile at x=$tilePosition->x,y=$tilePosition->y,z=$tilePosition->z: Another tile is already at that position");
-				}else{
-					$this->addTile($tile, $tilePosition);
+				$expectedStateId = $chunk->getBlockStateId($x & Chunk::COORD_MASK, $y, $z & Chunk::COORD_MASK);
+				$tileClass = $this->blockStateRegistry->fromStateId($expectedStateId)->getIdInfo()->getTileClass();
+				if($tileClass === null || !$tile instanceof $tileClass){
+					$logger->error("Ignoring mismatched tile at x=$x,y=$y,z=$z");
+					$chunk->retainUnloadedTileNBT($nbt);
+					continue;
 				}
-				$expectedStateId = $chunk->getBlockStateId($tilePosition->getFloorX() & Chunk::COORD_MASK, $tilePosition->getFloorY(), $tilePosition->getFloorZ() & Chunk::COORD_MASK);
-				$actualStateId = $this->getBlock($tilePosition)->getStateId();
+
+				$this->addTile($tile, $tilePosition);
+				$tile->retainOriginalNBT($nbt);
+				$actualStateId = $this->getBlockAt($x, $y, $z, false)->getStateId();
 				if($expectedStateId !== $actualStateId){
 					//state ID was updated by readStateFromWorld - typically because the block pulled some data from the tile
 					//make sure this is synced to the chunk
 					//TODO: in the future we should pull tile reading logic out of readStateFromWorld() and do it only
 					//when the tile is loaded - this would be cleaner and faster
-					$chunk->setBlockStateId($tilePosition->getFloorX() & Chunk::COORD_MASK, $tilePosition->getFloorY(), $tilePosition->getFloorZ() & Chunk::COORD_MASK, $actualStateId);
-					$this->collisionRegion->invalidateBlock($tilePosition->getFloorX(), $tilePosition->getFloorY(), $tilePosition->getFloorZ());
+					$chunk->setBlockStateId($x & Chunk::COORD_MASK, $y, $z & Chunk::COORD_MASK, $actualStateId);
+					$this->collisionRegion->invalidateBlock($x, $y, $z);
 					$this->logger->debug("Tile " . $tile::class . " at x=$tilePosition->x,y=$tilePosition->y,z=$tilePosition->z updated block state ID from $expectedStateId to $actualStateId");
 				}
 			}
 
-			foreach(Utils::promoteKeys($deletedTiles) as $saveId => $count){
-				$logger->warning("Deleted unknown tile entity type $saveId x$count");
+			foreach(Utils::promoteKeys($unloadedTiles) as $saveId => $count){
+				$logger->warning("Retained unknown tile entity type $saveId x$count on disk");
 			}
 
 			$this->pulse->syncChunkLoadTileEntities->stop($syncChunkLoadTileEntitiesScope);

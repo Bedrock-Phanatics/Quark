@@ -34,10 +34,15 @@ use pocketmine\utils\BinaryDataException;
 use pocketmine\utils\BinaryStream;
 use pocketmine\world\format\PalettedBlockArray;
 use quark\block\Block;
+use quark\block\RuntimeBlockStateRegistry;
+use quark\block\Stair;
 use quark\data\bedrock\BiomeIds;
+use quark\data\bedrock\block\BlockStateData;
 use quark\data\bedrock\block\BlockStateDeserializeException;
-use quark\data\bedrock\block\convert\UnsupportedBlockStateException;
+use quark\data\bedrock\block\BlockStateNames;
+use quark\data\bedrock\block\BlockStateSerializeException;
 use quark\data\bedrock\WorldDataVersions;
+use quark\math\Facing;
 use quark\utils\Utils;
 use quark\world\format\Chunk;
 use quark\world\format\io\BaseWorldProvider;
@@ -50,8 +55,10 @@ use quark\world\format\io\GlobalBlockStateHandlers;
 use quark\world\format\io\LoadedChunkData;
 use quark\world\format\io\MetadataWorldProvider;
 use quark\world\format\io\WorldData;
+use quark\world\format\PersistentBlockPalette;
 use quark\world\format\SubChunk;
 use Symfony\Component\Filesystem\Path;
+use function array_key_exists;
 use function array_map;
 use function array_values;
 use function chr;
@@ -85,9 +92,11 @@ abstract class BedrockWorldProvider extends BaseWorldProvider implements Metadat
 	/**
 	 * Block states already decoded from raw palette NBT. Only successful decodes are kept, since they cannot change
 	 * while the server runs.
-	 * @phpstan-var array<string, int>
+	 * @phpstan-var array<string, array{int, bool, bool}>
 	 */
 	private array $paletteStateIds = [];
+	/** @var \WeakMap<PalettedBlockArray, PersistentBlockPalette>|null */
+	private ?\WeakMap $decodedPersistentPalettes = null;
 	/**
 	 * Palette NBT per state ID, bounded by the block state registry.
 	 * @phpstan-var array<int, string>
@@ -146,8 +155,12 @@ abstract class BedrockWorldProvider extends BaseWorldProvider implements Metadat
 		}else{
 			$paletteSize = $stream->getLInt();
 		}
+		if($paletteSize < 1 || $paletteSize > (1 << $bitsPerBlock)){
+			throw new CorruptedChunkException("Invalid block palette size $paletteSize for $bitsPerBlock bits");
+		}
 
 		$blockDecodeErrors = [];
+		$preserved = [];
 		$buffer = $stream->getBuffer();
 
 		for($i = 0; $i < $paletteSize; ++$i){
@@ -156,8 +169,12 @@ abstract class BedrockWorldProvider extends BaseWorldProvider implements Metadat
 				$length = NativeNbt::length($buffer, NativeNbt::BEDROCK, $offset);
 				$rawState = substr($buffer, $offset, $length);
 				$stream->setOffset($offset + $length);
-				$stateId = $this->paletteStateIds[$rawState] ?? null;
-				if($stateId !== null){
+				$cached = $this->paletteStateIds[$rawState] ?? null;
+				if($cached !== null){
+					[$stateId, $preserve, $legacyStair] = $cached;
+					if($preserve){
+						$preserved[$i + 1] = [$stateId, $rawState, $legacyStair];
+					}
 					$palette[] = $stateId;
 					continue;
 				}
@@ -167,30 +184,31 @@ abstract class BedrockWorldProvider extends BaseWorldProvider implements Metadat
 				throw new CorruptedChunkException("Invalid blockstate NBT at offset $i in paletted storage: " . $e->getMessage(), 0, $e);
 			}
 
-			//TODO: remember data for unknown states so we can implement them later
+			$legacyStair = false;
 			try{
 				$blockStateData = $this->blockDataUpgrader->upgradeBlockStateNbt($blockStateNbt);
-			}catch(BlockStateDeserializeException $e){
-				//while not ideal, this is not a fatal error
-				$errorMessage = "Upgrade error: " . $e->getMessage() . ", NBT: " . $blockStateNbt->toString();
-				$blockDecodeErrors[$errorMessage][] = $i;
-				$palette[] = $this->blockStateDeserializer->deserialize(GlobalBlockStateHandlers::getUnknownBlockStateData());
-				continue;
-			}
-			try{
 				$stateId = $this->blockStateDeserializer->deserialize($blockStateData);
+				$legacyStair = $blockStateData->getState(BlockStateNames::MC_CORNER) !== null &&
+					$blockStateNbt->getCompoundTag(BlockStateData::TAG_STATES)?->getTag(BlockStateNames::MC_CORNER) === null;
+				try{
+					$preserve = $legacyStair ||
+						$blockStateNbt->getInt(BlockStateData::TAG_VERSION, 0) > BlockStateData::CURRENT_VERSION ||
+						!$blockStateData->equals($this->blockStateSerializer->serialize($stateId));
+				}catch(BlockStateSerializeException){
+					$preserve = true;
+				}
 				if(count($this->paletteStateIds) >= self::PALETTE_CACHE_SIZE){
 					$this->paletteStateIds = [];
 				}
-				$this->paletteStateIds[$rawState] = $stateId;
-				$palette[] = $stateId;
-			}catch(UnsupportedBlockStateException $e){
+				$this->paletteStateIds[$rawState] = [$stateId, $preserve, $legacyStair];
+			}catch(BlockStateDeserializeException|\pocketmine\nbt\NbtException $e){
 				$blockDecodeErrors[$e->getMessage()][] = $i;
-				$palette[] = $this->blockStateDeserializer->deserialize(GlobalBlockStateHandlers::getUnknownBlockStateData());
-			}catch(BlockStateDeserializeException $e){
-				$errorMessage = "Deserialize error: " . $e->getMessage() . ", NBT: " . $blockStateNbt->toString();
-				$blockDecodeErrors[$errorMessage][] = $i;
-				$palette[] = $this->blockStateDeserializer->deserialize(GlobalBlockStateHandlers::getUnknownBlockStateData());
+				$stateId = $this->blockStateDeserializer->deserialize(GlobalBlockStateHandlers::getUnknownBlockStateData());
+				$preserve = true;
+			}
+			$palette[] = $stateId;
+			if($preserve){
+				$preserved[$i + 1] = [$stateId, $rawState, $legacyStair];
 			}
 		}
 
@@ -199,14 +217,51 @@ abstract class BedrockWorldProvider extends BaseWorldProvider implements Metadat
 			foreach(Utils::promoteKeys($blockDecodeErrors) as $errorMessage => $paletteOffsets){
 				$finalErrors[] = "$errorMessage (palette offsets: " . implode(", ", $paletteOffsets) . ")";
 			}
-			$logger->error("Errors decoding blocks:\n - " . implode("\n - ", $finalErrors));
+			$logger->error("Unsupported block states retained on disk:\n - " . implode("\n - ", $finalErrors));
 		}
 
-		//TODO: exceptions
-		return PalettedBlockArray::fromData($bitsPerBlock, $words, $palette);
+		try{
+			$blocks = PalettedBlockArray::fromData($bitsPerBlock, $words, $palette);
+			if($preserved !== []){
+				$indices = [];
+				for($i = 1; $i <= $paletteSize; ++$i){
+					$indices[] = isset($preserved[$i]) ? $i : 0;
+				}
+				$this->decodedPersistentPalettes ??= new \WeakMap();
+				$this->decodedPersistentPalettes[$blocks] = new PersistentBlockPalette(
+					PalettedBlockArray::fromData($bitsPerBlock, $words, $indices),
+					$preserved
+				);
+			}
+		}catch(\InvalidArgumentException $e){
+			throw new CorruptedChunkException("Invalid block palette: " . $e->getMessage(), 0, $e);
+		}
+		return $blocks;
 	}
 
-	private function serializeBlockPalette(BinaryStream $stream, PalettedBlockArray $blocks) : void{
+	private function encodeBlockState(int $stateId) : string{
+		return $this->paletteEncodings[$stateId] ??= NativeNbt::write(new TreeRoot($this->blockStateSerializer->serialize($stateId)->toNbt()), NativeNbt::BEDROCK);
+	}
+
+	private function serializeBlockPalette(BinaryStream $stream, PalettedBlockArray $blocks, ?PersistentBlockPalette $preserved) : void{
+		$encodings = [];
+		if($preserved !== null){
+			$encodingIds = [];
+			$diskBlocks = new PalettedBlockArray(0);
+			for($x = 0; $x < SubChunk::EDGE_LENGTH; ++$x){
+				for($z = 0; $z < SubChunk::EDGE_LENGTH; ++$z){
+					for($y = 0; $y < SubChunk::EDGE_LENGTH; ++$y){
+						$stateId = $blocks->get($x, $y, $z);
+						$encoding = $preserved->getState($x, $y, $z, $stateId) ?? $this->encodeBlockState($stateId);
+						$id = $encodingIds[$encoding] ??= count($encodingIds);
+						$encodings[$id] = $encoding;
+						$diskBlocks->set($x, $y, $z, $id);
+					}
+				}
+			}
+			$diskBlocks->collectGarbage();
+			$blocks = $diskBlocks;
+		}
 		$stream->putByte($blocks->getBitsPerBlock() << 1);
 		$stream->put($blocks->getWordArray());
 
@@ -215,7 +270,7 @@ abstract class BedrockWorldProvider extends BaseWorldProvider implements Metadat
 			$stream->putLInt(count($palette));
 		}
 		foreach($palette as $p){
-			$stream->put($this->paletteEncodings[$p] ??= NativeNbt::write(new TreeRoot($this->blockStateSerializer->serialize($p)->toNbt()), NativeNbt::BEDROCK));
+			$stream->put($encodings[$p] ?? $this->encodeBlockState($p));
 		}
 	}
 
@@ -511,18 +566,13 @@ abstract class BedrockWorldProvider extends BaseWorldProvider implements Metadat
 					$binaryStream->getByte();
 				}
 
-				$layer0 = null;
-				$layer1 = null;
-				for($k = 0; $k < $storageCount; ++$k){
-					$layer = $this->deserializeBlockPalette($binaryStream, $logger);
-					//layers past the second are never used by the game, so they are read and dropped
-					if($k === 0){
-						$layer0 = $layer;
-					}elseif($k === 1){
-						$layer1 = $layer;
-					}
+				$layer0 = $storageCount >= 1 ? $this->deserializeBlockPalette($binaryStream, $logger) : null;
+				$layer1 = $storageCount >= 2 ? $this->deserializeBlockPalette($binaryStream, $logger) : null;
+				$sub = new SubChunk(Block::EMPTY_STATE_ID, $layer0, $layer1, $biomePalette);
+				if($storageCount > 2){
+					$sub->setExtraBlockLayers($storageCount - 2, $binaryStream->getRemaining());
 				}
-				return new SubChunk(Block::EMPTY_STATE_ID, $layer0, $layer1, $biomePalette);
+				return $sub;
 			default:
 				//this should never happen - an unsupported chunk appearing in a supported world is a sign of corruption
 				throw new CorruptedChunkException("don't know how to decode LevelDB subchunk format version $subChunkVersion");
@@ -567,14 +617,25 @@ abstract class BedrockWorldProvider extends BaseWorldProvider implements Metadat
 				$hasBeenUpgraded = true;
 			}
 
-			$subChunks[$y] = $this->deserializeSubChunkData(
-				$binaryStream,
-				$chunkVersion,
-				$subChunkVersion,
-				$convertedLegacyExtraData[$y] ?? null,
-				$biomeArrays[$y],
-				new \quark\log\SourceLogger($logger, "Subchunk y=$y v$subChunkVersion")
-			);
+			try{
+				$sub = $this->deserializeSubChunkData(
+					$binaryStream,
+					$chunkVersion,
+					$subChunkVersion,
+					$convertedLegacyExtraData[$y] ?? null,
+					$biomeArrays[$y],
+					new \quark\log\SourceLogger($logger, "Subchunk y=$y v$subChunkVersion")
+				);
+			}catch(BinaryDataException $e){
+				throw new CorruptedChunkException("Truncated subchunk $y: " . $e->getMessage(), 0, $e);
+			}
+			foreach($sub->getBlockLayers() as $layerIndex => $blocks){
+				if(($preserved = $this->decodedPersistentPalettes[$blocks] ?? null) !== null){
+					$sub->setPersistentBlockPalette($layerIndex, $preserved);
+					unset($this->decodedPersistentPalettes[$blocks]);
+				}
+			}
+			$subChunks[$y] = $sub;
 		}
 
 		return $subChunks;
@@ -629,6 +690,14 @@ abstract class BedrockWorldProvider extends BaseWorldProvider implements Metadat
 	 * @throws CorruptedChunkException
 	 */
 	public function loadChunk(int $chunkX, int $chunkZ) : ?LoadedChunkData{
+		$loaded = $this->loadChunkData($chunkX, $chunkZ);
+		if($loaded !== null && $this->repairLegacyStairs($chunkX, $chunkZ, $loaded->getData())){
+			return new LoadedChunkData($loaded->getData(), true, $loaded->getFixerFlags());
+		}
+		return $loaded;
+	}
+
+	private function loadChunkData(int $chunkX, int $chunkZ) : ?LoadedChunkData{
 		$records = $this->readChunkRecords($chunkX, $chunkZ);
 		$chunkVersion = self::readVersion($records);
 		if($chunkVersion === null){
@@ -737,6 +806,67 @@ abstract class BedrockWorldProvider extends BaseWorldProvider implements Metadat
 		);
 	}
 
+	private function repairLegacyStairs(int $chunkX, int $chunkZ, ChunkData $data) : bool{
+		$repaired = false;
+		$neighbors = [];
+		$registry = RuntimeBlockStateRegistry::getInstance();
+		foreach($data->getSubChunks() as $subY => $sub){
+			$preserved = $sub->getPersistentBlockPalette(0);
+			if($preserved === null){
+				continue;
+			}
+			$stairs = [];
+			foreach($preserved->getStates() as $index => [$stateId, , $legacyStair]){
+				if($legacyStair && ($block = $registry->fromStateId($stateId)) instanceof Stair){
+					$stairs[$index] = $block;
+				}
+			}
+			if($stairs === []){
+				continue;
+			}
+			$indices = $preserved->getIndices();
+			for($x = 0; $x < SubChunk::EDGE_LENGTH; ++$x){
+				for($z = 0; $z < SubChunk::EDGE_LENGTH; ++$z){
+					for($y = 0; $y < SubChunk::EDGE_LENGTH; ++$y){
+						$stair = $stairs[$indices->get($x, $y, $z)] ?? null;
+						if($stair === null){
+							continue;
+						}
+						$complete = true;
+						$shape = $stair->calculateShape(function(int $face) use ($sub, $subY, $x, $y, $z, $chunkX, $chunkZ, $registry, &$neighbors, &$complete) : Block{
+							[$dx, , $dz] = Facing::OFFSET[$face];
+							$nx = $x + $dx;
+							$nz = $z + $dz;
+							$cx = $nx >> Chunk::COORD_BIT_SIZE;
+							$cz = $nz >> Chunk::COORD_BIT_SIZE;
+							if($cx === 0 && $cz === 0){
+								return $registry->fromStateId($sub->getBlockStateId($nx, $y, $nz));
+							}
+							$key = "$cx:$cz";
+							if(!array_key_exists($key, $neighbors)){
+								try{
+									$neighbors[$key] = $this->loadChunkData($chunkX + $cx, $chunkZ + $cz)?->getData()->getSubChunks();
+								}catch(CorruptedChunkException){
+									$neighbors[$key] = false;
+								}
+							}
+							if($neighbors[$key] === false){
+								$complete = false;
+							}
+							$adjacent = $neighbors[$key][$subY] ?? null;
+							return $registry->fromStateId($adjacent?->getBlockStateId($nx & Chunk::COORD_MASK, $y, $nz & Chunk::COORD_MASK) ?? Block::EMPTY_STATE_ID);
+						});
+						if($complete && $shape !== $stair->getShape()){
+							$sub->setBlockStateId($x, $y, $z, (clone $stair)->setShape($shape)->getStateId());
+							$repaired = true;
+						}
+					}
+				}
+			}
+		}
+		return $repaired;
+	}
+
 	public function saveChunk(int $chunkX, int $chunkZ, ChunkData $chunkData, int $dirtyFlags) : void{
 		if($dirtyFlags === Chunk::DIRTY_FLAG_METADATA_ONLY){
 			$this->writeChunkRecords($chunkX, $chunkZ, [ChunkDataKey::QUARK_METADATA => $chunkData->getMetadata()]);
@@ -760,9 +890,13 @@ abstract class BedrockWorldProvider extends BaseWorldProvider implements Metadat
 					$subStream->putByte(self::CURRENT_LEVEL_SUBCHUNK_VERSION);
 
 					$layers = $subChunk->getBlockLayers();
-					$subStream->putByte(count($layers));
-					foreach($layers as $blocks){
-						$this->serializeBlockPalette($subStream, $blocks);
+					$extra = $subChunk->getExtraBlockLayers();
+					$subStream->putByte(count($layers) + ($extra[0] ?? 0));
+					foreach($layers as $layerIndex => $blocks){
+						$this->serializeBlockPalette($subStream, $blocks, $subChunk->getPersistentBlockPalette($layerIndex));
+					}
+					if($extra !== null){
+						$subStream->put($extra[1]);
 					}
 
 					$records[$key] = $subStream->getBuffer();

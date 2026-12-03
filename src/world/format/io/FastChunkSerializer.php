@@ -29,6 +29,7 @@ use pmmp\encoding\ByteBufferReader;
 use pmmp\encoding\ByteBufferWriter;
 use pocketmine\world\format\PalettedBlockArray;
 use quark\world\format\Chunk;
+use quark\world\format\PersistentBlockPalette;
 use quark\world\format\SubChunk;
 use function array_values;
 use function count;
@@ -44,6 +45,8 @@ final class FastChunkSerializer{
 	private const FLAG_POPULATED = 1 << 1;
 	/** Written in place of the bits per block when a subchunk's biomes match the previous subchunk's. */
 	private const REPEATED_BIOMES = 0xff;
+	private const PERSISTENT_PALETTE_FLAG = 0x80;
+	private const EXTRA_BLOCK_LAYERS_FLAG = 0x40;
 
 	private function __construct(){
 		//NOOP
@@ -80,9 +83,23 @@ final class FastChunkSerializer{
 			BE::writeUnsignedInt($stream, $subChunk->getEmptyBlockId());
 
 			$layers = $subChunk->getBlockLayers();
-			Byte::writeUnsigned($stream, count($layers));
+			$preserved0 = $subChunk->getPersistentBlockPalette(0);
+			$preserved1 = $subChunk->getPersistentBlockPalette(1);
+			$hasPreserved = $preserved0 !== null || $preserved1 !== null;
+			$extra = $subChunk->getExtraBlockLayers();
+			$layerFlags = ($hasPreserved ? self::PERSISTENT_PALETTE_FLAG : 0) | ($extra !== null ? self::EXTRA_BLOCK_LAYERS_FLAG : 0);
+			Byte::writeUnsigned($stream, count($layers) | $layerFlags);
 			foreach($layers as $blocks){
 				self::serializePalettedArray($stream, $blocks->getBitsPerBlock(), $blocks->getWordArray(), $blocks->getPalette());
+			}
+			if($hasPreserved){
+				self::serializePersistentPalette($stream, $preserved0);
+				self::serializePersistentPalette($stream, $preserved1);
+			}
+			if($extra !== null){
+				Byte::writeUnsigned($stream, $extra[0]);
+				BE::writeUnsignedInt($stream, strlen($extra[1]));
+				$stream->writeByteArray($extra[1]);
 			}
 
 			$biomeArray = $subChunk->getBiomeArray();
@@ -108,6 +125,38 @@ final class FastChunkSerializer{
 		return PalettedBlockArray::fromData($bitsPerBlock, $words, $palette);
 	}
 
+	private static function serializePersistentPalette(ByteBufferWriter $stream, ?PersistentBlockPalette $palette) : void{
+		$states = $palette?->getStates() ?? [];
+		BE::writeUnsignedInt($stream, count($states));
+		if($palette === null){
+			return;
+		}
+		foreach($states as $index => [$stateId, $nbt, $legacyStair]){
+			BE::writeUnsignedInt($stream, $index);
+			BE::writeUnsignedInt($stream, $stateId);
+			Byte::writeUnsigned($stream, $legacyStair ? 1 : 0);
+			BE::writeUnsignedInt($stream, strlen($nbt));
+			$stream->writeByteArray($nbt);
+		}
+		$indices = $palette->getIndices();
+		self::serializePalettedArray($stream, $indices->getBitsPerBlock(), $indices->getWordArray(), $indices->getPalette());
+	}
+
+	private static function deserializePersistentPalette(ByteBufferReader $stream) : ?PersistentBlockPalette{
+		$count = BE::readUnsignedInt($stream);
+		if($count === 0){
+			return null;
+		}
+		$states = [];
+		for($i = 0; $i < $count; ++$i){
+			$index = BE::readUnsignedInt($stream);
+			$stateId = BE::readUnsignedInt($stream);
+			$legacyStair = Byte::readUnsigned($stream) !== 0;
+			$states[$index] = [$stateId, $stream->readByteArray(BE::readUnsignedInt($stream)), $legacyStair];
+		}
+		return new PersistentBlockPalette(self::deserializePalettedArray($stream, Byte::readUnsigned($stream)), $states);
+	}
+
 	/**
 	 * Deserializes a fast-serialized chunk
 	 */
@@ -126,12 +175,18 @@ final class FastChunkSerializer{
 			//TODO: why the heck are we using big-endian here?
 			$airBlockId = BE::readUnsignedInt($stream);
 
-			$layerCount = Byte::readUnsigned($stream);
+			$layerHeader = Byte::readUnsigned($stream);
+			$layerCount = $layerHeader & ~(self::PERSISTENT_PALETTE_FLAG | self::EXTRA_BLOCK_LAYERS_FLAG);
 			if($layerCount > 2){
 				throw new \UnexpectedValueException("Expected at most 2 block layers, but got $layerCount");
 			}
 			$layer0 = $layerCount >= 1 ? self::deserializePalettedArray($stream, Byte::readUnsigned($stream)) : null;
 			$layer1 = $layerCount === 2 ? self::deserializePalettedArray($stream, Byte::readUnsigned($stream)) : null;
+			$hasPreserved = ($layerHeader & self::PERSISTENT_PALETTE_FLAG) !== 0;
+			$preserved0 = $hasPreserved ? self::deserializePersistentPalette($stream) : null;
+			$preserved1 = $hasPreserved ? self::deserializePersistentPalette($stream) : null;
+			$extra = ($layerHeader & self::EXTRA_BLOCK_LAYERS_FLAG) !== 0 ?
+				[Byte::readUnsigned($stream), $stream->readByteArray(BE::readUnsignedInt($stream))] : null;
 			$biomeBitsPerBlock = Byte::readUnsigned($stream);
 			if($biomeBitsPerBlock === self::REPEATED_BIOMES){
 				//every subchunk needs its own copy, since biomes can be changed
@@ -139,7 +194,17 @@ final class FastChunkSerializer{
 			}else{
 				$biomeArray = $previousBiomes = self::deserializePalettedArray($stream, $biomeBitsPerBlock);
 			}
-			$subChunks[$y] = new SubChunk($airBlockId, $layer0, $layer1, $biomeArray);
+			$sub = new SubChunk($airBlockId, $layer0, $layer1, $biomeArray);
+			if($preserved0 !== null){
+				$sub->setPersistentBlockPalette(0, $preserved0);
+			}
+			if($preserved1 !== null){
+				$sub->setPersistentBlockPalette(1, $preserved1);
+			}
+			if($extra !== null){
+				$sub->setExtraBlockLayers(...$extra);
+			}
+			$subChunks[$y] = $sub;
 		}
 
 		return new Chunk($subChunks, $terrainPopulated);

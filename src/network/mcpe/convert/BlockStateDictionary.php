@@ -71,8 +71,8 @@ final class BlockStateDictionary{
 
 		//setup fast path for stateless blocks
 		foreach(Utils::stringifyKeys($table) as $name => $stateIds){
-			if(count($stateIds) === 1){
-				$this->stateDataToStateIdLookup[$name] = $stateIds[array_key_first($stateIds)];
+			if(count($stateIds) === 1 && isset($stateIds[""])){
+				$this->stateDataToStateIdLookup[$name] = $stateIds[""];
 			}else{
 				$this->stateDataToStateIdLookup[$name] = $stateIds;
 			}
@@ -120,7 +120,7 @@ final class BlockStateDictionary{
 		$lookup = $this->stateDataToStateIdLookup[$name] ?? null;
 		return match(true){
 			$lookup === null => null,
-			is_int($lookup) => $lookup,
+			is_int($lookup) => $data->getStates() === [] ? $lookup : null,
 			is_array($lookup) => $lookup[BlockStateDictionaryEntry::encodeStateProperties($data->getStates())] ?? null
 		};
 	}

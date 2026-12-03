@@ -48,6 +48,8 @@ abstract class Tile{
 	public const TAG_Z = "z";
 
 	private ?Position $position = null;
+	private ?CompoundTag $originalNBT = null;
+	private ?CompoundTag $loadedSaveNBT = null;
 	public bool $closed = false;
 	protected PulseZone $pulse;
 
@@ -77,6 +79,27 @@ abstract class Tile{
 		$this->writeSaveData($nbt);
 
 		return $nbt;
+	}
+
+	/** @internal */
+	public function retainOriginalNBT(CompoundTag $source) : void{
+		$original = clone $source;
+		$original->removeTag(self::TAG_X, self::TAG_Y, self::TAG_Z);
+		$serialized = $this->saveNBT();
+		if(!$original->equals($serialized)){
+			$this->originalNBT = $original;
+			$this->loadedSaveNBT = $serialized;
+		}
+	}
+
+	/** @internal */
+	public function saveNBTForDisk() : CompoundTag{
+		$serialized = $this->saveNBT();
+		if($this->originalNBT !== null && $this->loadedSaveNBT?->equals($serialized) === true){
+			return clone $this->originalNBT;
+		}
+		$this->originalNBT = $this->loadedSaveNBT = null;
+		return $serialized;
 	}
 
 	public function getCleanedNBT() : ?CompoundTag{

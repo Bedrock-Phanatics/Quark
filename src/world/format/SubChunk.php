@@ -33,6 +33,10 @@ class SubChunk{
 
 	private ?PalettedBlockArray $blockLayer0;
 	private ?PalettedBlockArray $blockLayer1;
+	/** @var array<int, PersistentBlockPalette> */
+	private array $persistentBlockPalettes = [];
+	/** @var array{int, string}|null */
+	private ?array $extraBlockLayers = null;
 
 	/**
 	 * Bedrock only ever uses two block layers, the second one holding waterlogged liquids.
@@ -79,12 +83,41 @@ class SubChunk{
 	}
 
 	public function setBlockStateId(int $x, int $y, int $z, int $block) : void{
-		($this->blockLayer0 ??= new PalettedBlockArray($this->emptyBlockId))->set($x, $y, $z, $block);
+		$layer = $this->blockLayer0 ??= new PalettedBlockArray($this->emptyBlockId);
+		if(isset($this->persistentBlockPalettes[0]) && $layer->get($x, $y, $z) !== $block){
+			$this->persistentBlockPalettes[0]->clear($x, $y, $z);
+		}
+		$layer->set($x, $y, $z, $block);
 	}
 
 	public function getBlockLayer0() : ?PalettedBlockArray{ return $this->blockLayer0; }
 
 	public function getBlockLayer1() : ?PalettedBlockArray{ return $this->blockLayer1; }
+
+	/** @internal */
+	public function clearSecondaryBlock(int $x, int $y, int $z) : void{
+		$this->blockLayer1?->set($x, $y, $z, $this->emptyBlockId);
+		($this->persistentBlockPalettes[1] ?? null)?->clear($x, $y, $z);
+	}
+
+	/** @internal */
+	public function getPersistentBlockPalette(int $layer) : ?PersistentBlockPalette{
+		return $this->persistentBlockPalettes[$layer] ?? null;
+	}
+
+	/** @internal */
+	public function setPersistentBlockPalette(int $layer, PersistentBlockPalette $palette) : void{
+		$this->persistentBlockPalettes[$layer] = $palette;
+	}
+
+	/**
+	 * @internal
+	 * @return array{int, string}|null
+	 */
+	public function getExtraBlockLayers() : ?array{ return $this->extraBlockLayers; }
+
+	/** @internal */
+	public function setExtraBlockLayers(int $count, string $data) : void{ $this->extraBlockLayers = [$count, $data]; }
 
 	/**
 	 * Returns the layers that exist, in order.
@@ -146,8 +179,22 @@ class SubChunk{
 	}
 
 	public function collectGarbage() : void{
-		$layer0 = $this->collectLayerGarbage($this->blockLayer0);
-		$layer1 = $this->collectLayerGarbage($this->blockLayer1);
+		foreach($this->persistentBlockPalettes as $layer => $palette){
+			$indices = $palette->getIndices();
+			$indices->collectGarbage();
+			if($indices->getBitsPerBlock() === 0 && $indices->get(0, 0, 0) === 0){
+				unset($this->persistentBlockPalettes[$layer]);
+			}
+		}
+		$layer0 = isset($this->persistentBlockPalettes[0]) ? $this->blockLayer0 : $this->collectLayerGarbage($this->blockLayer0);
+		$layer1 = isset($this->persistentBlockPalettes[1]) ? $this->blockLayer1 : $this->collectLayerGarbage($this->blockLayer1);
+		if($this->extraBlockLayers !== null){
+			$layer0 ??= new PalettedBlockArray($this->emptyBlockId);
+			$layer1 ??= new PalettedBlockArray($this->emptyBlockId);
+		}elseif($layer0 === null && isset($this->persistentBlockPalettes[1])){
+			//Keep the saved layer index even if the primary layer is now empty.
+			$layer0 = new PalettedBlockArray($this->emptyBlockId);
+		}
 		//a surviving layer always moves down so that layer 0 is only null when the subchunk is empty
 		$this->blockLayer0 = $layer0 ?? $layer1;
 		$this->blockLayer1 = $layer0 === null ? null : $layer1;
@@ -162,6 +209,9 @@ class SubChunk{
 	}
 
 	public function __clone(){
+		foreach($this->persistentBlockPalettes as $layer => $palette){
+			$this->persistentBlockPalettes[$layer] = clone $palette;
+		}
 		if($this->blockLayer0 !== null){
 			$this->blockLayer0 = clone $this->blockLayer0;
 		}

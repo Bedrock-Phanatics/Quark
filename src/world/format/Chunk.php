@@ -26,12 +26,16 @@ declare(strict_types=1);
 
 namespace quark\world\format;
 
+use pocketmine\nbt\tag\CompoundTag;
+use pocketmine\nbt\tag\IntTag;
 use pocketmine\world\format\PalettedBlockArray;
 
 use quark\block\Block;
 use quark\block\tile\Tile;
 use quark\data\bedrock\BiomeIds;
+use function array_filter;
 use function array_map;
+use function array_values;
 
 class Chunk{
 	public const DIRTY_FLAG_BLOCKS = 1 << 0;
@@ -72,6 +76,9 @@ class Chunk{
 	 * @phpstan-var array<int, Tile>
 	 */
 	protected array $tiles = [];
+
+	/** @var list<CompoundTag> */
+	private array $unloadedTileNBT = [];
 
 	protected HeightArray $heightMap;
 
@@ -225,6 +232,30 @@ class Chunk{
 	 */
 	public function getTiles() : array{
 		return $this->tiles;
+	}
+
+	/** @internal */
+	public function retainUnloadedTileNBT(CompoundTag $nbt) : void{ $this->unloadedTileNBT[] = $nbt; }
+
+	/**
+	 * @internal
+	 * @return list<CompoundTag>
+	 */
+	public function getUnloadedTileNBT() : array{ return $this->unloadedTileNBT; }
+
+	/** @internal */
+	public function discardUnloadedTileNBTAt(int $x, int $y, int $z) : void{
+		if($this->unloadedTileNBT === []){
+			return;
+		}
+		$this->unloadedTileNBT = array_values(array_filter($this->unloadedTileNBT, static function(CompoundTag $tag) use ($x, $y, $z) : bool{
+			$xx = $tag->getTag(Tile::TAG_X);
+			$yy = $tag->getTag(Tile::TAG_Y);
+			$zz = $tag->getTag(Tile::TAG_Z);
+			return !($xx instanceof IntTag && $xx->getValue() === $x &&
+				$yy instanceof IntTag && $yy->getValue() === $y &&
+				$zz instanceof IntTag && $zz->getValue() === $z);
+		}));
 	}
 
 	/**

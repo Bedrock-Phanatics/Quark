@@ -52,18 +52,22 @@ class Stair extends Transparent implements HorizontalFacing{
 
 	//Since 1.26.50 the corner is a real serialized blockstate the client renders from, so shape must be part of the
 	//state id and persisted, rather than derived on read. It is (re)calculated on placement and neighbour changes.
-	private function recalculateShape() : StairShape{
+	/**
+	 * @internal
+	 * @param \Closure(int) : Block $getSide
+	 */
+	public function calculateShape(\Closure $getSide) : StairShape{
 		$clockwise = Facing::rotateY($this->facing, true);
-		if(($backFacing = $this->getPossibleCornerFacing(false)) !== null){
+		if(($backFacing = $this->getPossibleCornerFacing($getSide($this->facing))) !== null){
 			return $backFacing === $clockwise ? StairShape::OUTER_RIGHT : StairShape::OUTER_LEFT;
-		}elseif(($frontFacing = $this->getPossibleCornerFacing(true)) !== null){
+		}elseif(($frontFacing = $this->getPossibleCornerFacing($getSide(Facing::opposite($this->facing)))) !== null){
 			return $frontFacing === $clockwise ? StairShape::INNER_RIGHT : StairShape::INNER_LEFT;
 		}
 		return StairShape::STRAIGHT;
 	}
 
 	public function onNearbyBlockChange() : void{
-		$shape = $this->recalculateShape();
+		$shape = $this->calculateShape($this->getSide(...));
 		if($shape !== $this->shape){
 			$this->shape = $shape;
 			$this->position->getWorld()->setBlock($this->position, $this);
@@ -124,8 +128,7 @@ class Stair extends Transparent implements HorizontalFacing{
 		return SupportType::NONE;
 	}
 
-	private function getPossibleCornerFacing(bool $oppositeFacing) : ?int{
-		$side = $this->getSide($oppositeFacing ? Facing::opposite($this->facing) : $this->facing);
+	private function getPossibleCornerFacing(Block $side) : ?int{
 		return (
 			$side instanceof Stair &&
 			$side->upsideDown === $this->upsideDown &&

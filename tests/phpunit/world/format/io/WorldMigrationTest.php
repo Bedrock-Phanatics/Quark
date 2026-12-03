@@ -23,17 +23,33 @@ declare(strict_types=1);
 
 namespace quark\world\format\io;
 
+use Bedwire\Nbt;
 use PHPUnit\Framework\TestCase;
+use pmmp\encoding\Byte;
+use pmmp\encoding\ByteBufferReader;
+use pmmp\encoding\ByteBufferWriter;
+use pmmp\encoding\VarInt;
 use pocketmine\nbt\tag\CompoundTag;
+use pocketmine\nbt\tag\IntTag;
 use pocketmine\nbt\tag\ListTag;
 use pocketmine\nbt\tag\StringTag;
+use pocketmine\nbt\TreeRoot;
+use pocketmine\world\format\PalettedBlockArray;
+use quark\block\RuntimeBlockStateRegistry;
+use quark\block\utils\StairShape;
 use quark\block\VanillaBlocks;
+use quark\data\bedrock\block\BlockStateData;
+use quark\data\bedrock\block\BlockStateNames;
+use quark\data\bedrock\WorldDataVersions;
 use quark\event\EventPriority;
 use quark\event\HandlerListManager;
 use quark\event\RegisteredListener;
 use quark\event\world\WorldLoadEvent;
 use quark\FilesystemPaths;
 use quark\lang\Language;
+use quark\math\Facing;
+use quark\network\mcpe\convert\TypeConverter;
+use quark\network\mcpe\serializer\ChunkSerializer;
 use quark\plugin\Plugin;
 use quark\pulse\Pulse;
 use quark\scheduler\AsyncPool;
@@ -44,6 +60,7 @@ use quark\thread\log\AttachableThreadSafeLogger;
 use quark\utils\Filesystem;
 use quark\utils\Utils;
 use quark\world\format\Chunk;
+use quark\world\format\io\leveldb\ChunkDataKey;
 use quark\world\format\io\leveldb\LevelDB;
 use quark\world\format\io\zigrite\ZigriteDB;
 use quark\world\metadata\ChunkMetadata;
@@ -58,6 +75,7 @@ use function array_unique;
 use function array_values;
 use function basename;
 use function bin2hex;
+use function chr;
 use function count;
 use function dirname;
 use function explode;
@@ -117,6 +135,189 @@ final class WorldMigrationTest extends TestCase{
 
 	private static function logger() : \Logger{
 		return new \PrefixedLogger(\GlobalLogger::get(), "WorldMigrationTest");
+	}
+
+	public function testRegisteredVanillaStatesSurviveConversionSaveAndNetworkEncoding() : void{
+		$serializer = GlobalBlockStateHandlers::getSerializer();
+		$deserializer = GlobalBlockStateHandlers::getDeserializer();
+		$translator = TypeConverter::getInstance()->getBlockTranslator();
+		$dictionary = $translator->getBlockStateDictionary();
+		self::assertNull($dictionary->lookupStateIdFromData(BlockStateData::current("minecraft:beacon", ["wrong_property" => new IntTag(1)])));
+		$states = (new RuntimeBlockStateRegistry())->getAllKnownStates();
+		self::assertGreaterThan(18000, count($states));
+
+		$groups = [];
+		$stateIndex = 0;
+		foreach($states as $stateId => $block){
+			$data = $serializer->serializeBlock($block);
+			$persistedId = $deserializer->deserialize($data);
+			self::assertTrue($data->equals($serializer->serialize($persistedId)), $block->getName());
+			$expectedNetworkId = $dictionary->lookupStateIdFromData($data);
+			self::assertNotNull($expectedNetworkId, $block->getName());
+			self::assertSame($expectedNetworkId, $translator->internalIdToNetworkId($stateId), $block->getName());
+			$groups[$stateIndex >> 12][] = [$stateId, $persistedId, $expectedNetworkId];
+			++$stateIndex;
+		}
+
+		$beacon = CompoundTag::create()->setString("id", "Beacon")->setInt("y", -47)->setInt("z", 31)
+			->setInt("primary", 1)->setInt("secondary", 10)->setByte("isMovable", 1)
+			->setTag("CustomPayload", new ListTag([new StringTag("retain unknown tags")]));
+		$level = new LevelDB($this->world, self::logger());
+		foreach($groups as $group => $entries){
+			$chunk = new Chunk([], true);
+			foreach($entries as $i => [$stateId]){
+				$chunk->setBlockStateId(($i >> 8) & 15, ($i & 15) - 64, ($i >> 4) & 15, $stateId);
+			}
+			$chunk->setBlockStateId(15, -47, 15, VanillaBlocks::BEACON()->getStateId());
+			$tile = (clone $beacon)->setInt("x", ($group << Chunk::COORD_BIT_SIZE) + 15);
+			$level->saveChunk($group, 1, new ChunkData($chunk->getSubChunks(), true, [], [$tile]), Chunk::DIRTY_FLAGS_ALL);
+		}
+		$level->close();
+		$result = WorldMigration::convert($this->world, WorldMigration::ZIGRITEDB, $this->backups);
+		$level = new LevelDB($result["backup"], self::logger());
+		$zigrite = new ZigriteDB($this->world, self::logger());
+		foreach($groups as $group => $entries){
+			$before = $level->loadChunk($group, 1);
+			$converted = $zigrite->loadChunk($group, 1);
+			self::assertNotNull($converted);
+			self::assertSame(self::fingerprint($before), self::fingerprint($converted));
+			$zigrite->saveChunk($group, 1, $converted->getData(), Chunk::DIRTY_FLAGS_ALL);
+		}
+		$level->close();
+		$zigrite->flush();
+		$zigrite->close();
+
+		$zigrite = new ZigriteDB($this->world, self::logger());
+		foreach($groups as $group => $entries){
+			$loaded = $zigrite->loadChunk($group, 1);
+			self::assertNotNull($loaded);
+			$chunk = $loaded->getData();
+			self::assertCount(1, $chunk->getTileNBT());
+			self::assertTrue((clone $beacon)->setInt("x", ($group << Chunk::COORD_BIT_SIZE) + 15)->equals($chunk->getTileNBT()[0]));
+			$sub = $chunk->getSubChunks()[-4];
+			$writer = new ByteBufferWriter();
+			ChunkSerializer::serializeSubChunk($sub, $translator, $writer, false);
+			$reader = new ByteBufferReader($writer->getData());
+			self::assertSame(8, Byte::readUnsigned($reader));
+			self::assertSame(1, Byte::readUnsigned($reader));
+			$header = Byte::readUnsigned($reader);
+			self::assertSame(1, $header & 1);
+			$bits = $header >> 1;
+			$words = $reader->readByteArray(PalettedBlockArray::getExpectedWordArraySize($bits));
+			$count = $bits === 0 ? 1 : VarInt::readSignedInt($reader);
+			$palette = [];
+			for($paletteIndex = 0; $paletteIndex < $count; ++$paletteIndex){
+				$palette[] = VarInt::readSignedInt($reader);
+			}
+			$network = PalettedBlockArray::fromData($bits, $words, $palette);
+			foreach($entries as $i => [, $persistedId, $networkId]){
+				$x = ($i >> 8) & 15;
+				$y = $i & 15;
+				$z = ($i >> 4) & 15;
+				self::assertSame($persistedId, $sub->getBlockStateId($x, $y, $z));
+				self::assertSame($networkId, $network->get($x, $y, $z));
+			}
+		}
+		$zigrite->close();
+	}
+
+	public function testLegacyStairCornersUseAdjacentChunksAndKeepExplicitStraightStates() : void{
+		$main = VanillaBlocks::OAK_STAIRS()->setFacing(Facing::EAST);
+		$side = VanillaBlocks::OAK_STAIRS()->setFacing(Facing::SOUTH);
+		$level = new LevelDB($this->world, self::logger());
+		$serializer = GlobalBlockStateHandlers::getSerializer();
+		$legacy = $serializer->serializeBlock($main)->toVanillaNbt();
+		$legacy->getCompoundTag(BlockStateData::TAG_STATES)?->removeTag(BlockStateNames::MC_CORNER);
+		$empty = Nbt::write(new TreeRoot($serializer->serializeBlock(VanillaBlocks::AIR())->toVanillaNbt()), Nbt::BEDROCK);
+		$straight = Nbt::write(new TreeRoot($serializer->serializeBlock($main)->toVanillaNbt()), Nbt::BEDROCK);
+		$corner = Nbt::write(new TreeRoot($serializer->serializeBlock($side)->toVanillaNbt()), Nbt::BEDROCK);
+		$legacyBytes = Nbt::write(new TreeRoot($legacy), Nbt::BEDROCK);
+		$db = $level->getDatabase();
+		foreach([-2 => [$empty, $legacyBytes, $straight], -1 => [$empty, $corner, $corner]] as $chunkX => $palette){
+			$blocks = new PalettedBlockArray(0);
+			$x = $chunkX === -2 ? 15 : 0;
+			$blocks->set($x, 7, 5, 1);
+			$blocks->set($x, 7, 11, 2);
+			$key = LevelDB::chunkIndex($chunkX, 2);
+			$db->put($key . ChunkDataKey::NEW_VERSION, chr(WorldDataVersions::CHUNK));
+			$db->put($key . ChunkDataKey::SUBCHUNK . chr(0xfc), "\x09\x01\xfc" .
+				chr($blocks->getBitsPerBlock() << 1) . $blocks->getWordArray() . pack("V", count($palette)) . implode("", $palette));
+		}
+
+		$check = static function(LevelDB|ZigriteDB $provider) use ($main) : LoadedChunkData{
+			$loaded = $provider->loadChunk(-2, 2);
+			self::assertNotNull($loaded);
+			$sub = $loaded->getData()->getSubChunks()[-4];
+			self::assertSame($main->getStateId(), $sub->getBlockStateId(15, 7, 11));
+			self::assertSame((clone $main)->setShape(StairShape::OUTER_RIGHT)->getStateId(), $sub->getBlockStateId(15, 7, 5));
+			return $loaded;
+		};
+		self::assertTrue($check($level)->isUpgraded());
+		unset($db);
+		$level->close();
+		WorldMigration::convert($this->world, WorldMigration::ZIGRITEDB, $this->backups);
+		$zigrite = new ZigriteDB($this->world, self::logger());
+		$zigrite->saveChunk(-2, 2, $check($zigrite)->getData(), Chunk::DIRTY_FLAGS_ALL);
+		$zigrite->flush();
+		$zigrite->close();
+		$zigrite = new ZigriteDB($this->world, self::logger());
+		self::assertFalse($check($zigrite)->isUpgraded());
+		$zigrite->close();
+	}
+
+	public function testOpaqueAndNormalizedPaletteEntriesSurviveAnEditAndWorkerRoundTrip() : void{
+		$serializer = GlobalBlockStateHandlers::getSerializer();
+		$air = $serializer->serializeBlock(VanillaBlocks::AIR())->toVanillaNbt();
+		$bone = $serializer->serializeBlock(VanillaBlocks::BONE_BLOCK())->toVanillaNbt();
+		$alias = clone $bone;
+		$alias->getCompoundTag(BlockStateData::TAG_STATES)?->setInt(BlockStateNames::DEPRECATED, 2);
+		$unknown = BlockStateData::current("minecraft:quark_test_missing_block", [])->toVanillaNbt();
+		$other = BlockStateData::current("minecraft:quark_test_missing_block_with_other_state", [])->toVanillaNbt();
+		$futureAir = (clone $air)->setInt(BlockStateData::TAG_VERSION, BlockStateData::CURRENT_VERSION + 1);
+		$encoded = array_map(static fn(CompoundTag $tag) => Nbt::write(new TreeRoot($tag), Nbt::BEDROCK), [$air, $alias, $unknown, $other, $futureAir]);
+		$blocks = new PalettedBlockArray(0);
+		$blocks->set(4, 3, 2, 1);
+		$blocks->set(7, 6, 5, 2);
+		$blocks->set(10, 9, 8, 3);
+		$blocks->set(1, 2, 3, 4);
+		$storage = chr($blocks->getBitsPerBlock() << 1) . $blocks->getWordArray() . pack("V", count($encoded)) . implode("", $encoded);
+		$level = new LevelDB($this->world, self::logger());
+		$db = $level->getDatabase();
+		$index = LevelDB::chunkIndex(-1, 4);
+		$key = $index . ChunkDataKey::SUBCHUNK . "\x00";
+		$db->put($index . ChunkDataKey::NEW_VERSION, chr(WorldDataVersions::CHUNK));
+		$db->put($key, "\x08\x03" . $storage . $storage . $storage);
+		unset($db);
+		$level->close();
+
+		WorldMigration::convert($this->world, WorldMigration::ZIGRITEDB, $this->backups);
+		$zigrite = new ZigriteDB($this->world, self::logger());
+		$loaded = $zigrite->loadChunk(-1, 4);
+		self::assertNotNull($loaded);
+		$chunk = FastChunkSerializer::deserializeTerrain(FastChunkSerializer::serializeTerrain(new Chunk($loaded->getData()->getSubChunks(), true)));
+		$sub = $chunk->getSubChunk(0);
+		$placeholder = $sub->getBlockStateId(7, 6, 5);
+		self::assertSame(VanillaBlocks::BONE_BLOCK()->getStateId(), $sub->getBlockStateId(4, 3, 2));
+		self::assertSame($placeholder, $sub->getBlockStateId(10, 9, 8));
+		self::assertNotSame(VanillaBlocks::AIR()->getStateId(), $placeholder);
+		$sub->setBlockStateId(7, 6, 5, VanillaBlocks::STONE()->getStateId());
+		$sub->setBlockStateId(7, 6, 5, $placeholder);
+		$zigrite->saveChunk(-1, 4, new ChunkData($chunk->getSubChunks(), true, [], []), Chunk::DIRTY_FLAGS_ALL);
+		$zigrite->flush();
+		$zigrite->close();
+
+		WorldMigration::convert($this->world, WorldMigration::LEVELDB, $this->backups);
+		$level = new LevelDB($this->world, self::logger());
+		$loaded = $level->loadChunk(-1, 4);
+		self::assertNotNull($loaded);
+		$sub = $loaded->getData()->getSubChunks()[0];
+		self::assertSame($encoded[1], $sub->getPersistentBlockPalette(0)?->getState(4, 3, 2, VanillaBlocks::BONE_BLOCK()->getStateId()));
+		self::assertNull($sub->getPersistentBlockPalette(0)?->getState(7, 6, 5, $placeholder));
+		self::assertSame($encoded[3], $sub->getPersistentBlockPalette(0)?->getState(10, 9, 8, $placeholder));
+		self::assertSame($encoded[4], $sub->getPersistentBlockPalette(0)?->getState(1, 2, 3, VanillaBlocks::AIR()->getStateId()));
+		self::assertSame($encoded[2], $sub->getPersistentBlockPalette(1)?->getState(7, 6, 5, $placeholder));
+		self::assertSame([1, $storage], $sub->getExtraBlockLayers());
+		$level->close();
 	}
 
 	private static function chunk(int $seed) : ChunkData{

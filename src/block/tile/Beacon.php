@@ -39,8 +39,8 @@ final class Beacon extends Spawnable{
 
 	public function readSaveData(CompoundTag $nbt) : void{
 		//TODO: PC uses Primary and Secondary (capitalized first letter), we don't read them here because the IDs would be different
-		$this->primaryEffect = $nbt->getInt(self::TAG_PRIMARY, 0);
-		$this->secondaryEffect = $nbt->getInt(self::TAG_SECONDARY, 0);
+		$this->setPrimaryEffect($nbt->getInt(self::TAG_PRIMARY, 0));
+		$this->setSecondaryEffect($nbt->getInt(self::TAG_SECONDARY, 0));
 	}
 
 	protected function writeSaveData(CompoundTag $nbt) : void{
@@ -50,9 +50,15 @@ final class Beacon extends Spawnable{
 
 	public function getPrimaryEffect() : int{ return $this->primaryEffect; }
 
-	public function setPrimaryEffect(int $primaryEffect) : void{ $this->primaryEffect = $primaryEffect; }
+	public function setPrimaryEffect(int $primaryEffect) : void{
+		$this->primaryEffect = $primaryEffect;
+		$this->clearSpawnCompoundCache();
+	}
 
 	public function getSecondaryEffect() : int{ return $this->secondaryEffect; }
 
-	public function setSecondaryEffect(int $secondaryEffect) : void{ $this->secondaryEffect = $secondaryEffect; }
+	public function setSecondaryEffect(int $secondaryEffect) : void{
+		$this->secondaryEffect = $secondaryEffect;
+		$this->clearSpawnCompoundCache();
+	}
 }
