@@ -182,7 +182,10 @@ final class WorldBlockUpdateTest extends TestCase{
 		$chunk = $this->world->getChunk(0, 0) ?? self::fail();
 		$nbt = CompoundTag::create()->setString("id", "FutureBlockActor");
 		$chunk->retainUnloadedTileNBT($nbt);
+		$located = (clone $nbt)->setInt("x", 4)->setInt("y", -8)->setInt("z", 3);
+		$chunk->retainUnloadedTileNBT($located);
 		$replacement = $chunk->cloneTerrain();
+		$replacement->setBlockStateId(4, -8, 3, VanillaBlocks::BEACON()->getStateId());
 		$this->world->setChunk(0, 0, $replacement);
 		self::assertSame([$nbt], $replacement->getUnloadedTileNBT());
 

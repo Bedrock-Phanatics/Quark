@@ -169,7 +169,38 @@ final class PositionlessTileTest extends TestCase{
 		self::assertSame(5, $root->getInt("primary"));
 		self::assertSame(6, $root->getInt("secondary"));
 		self::assertNotSame($cached, $tile->getSerializedSpawnCompound());
+
+		$failed = $this->createMock(WritableWorldProvider::class);
+		$failed->expects(self::once())->method("saveChunk")->willThrowException(new \RuntimeException("disk full"));
+		$providerProperty = new \ReflectionProperty(World::class, "provider");
+		$save = new \ReflectionMethod(World::class, "saveChunk");
+		$providerProperty->setValue($world, $failed);
+		try{
+			$save->invoke($world, 0, 0, World::chunkHash(0, 0), $chunk);
+			self::fail("Expected the write to fail");
+		}catch(\RuntimeException $e){
+			self::assertSame("disk full", $e->getMessage());
+		}
+		$tile->setPrimaryEffect(1);
+		$tile->setSecondaryEffect(10);
+		self::assertSame(1, $tile->saveNBTForDisk()->getByte("isMovable"));
+		$tile->setPrimaryEffect(5);
+		$providerProperty->setValue($world, $this->createMock(WritableWorldProvider::class));
+		$save->invoke($world, 0, 0, World::chunkHash(0, 0), $chunk);
+		$tile->setPrimaryEffect(1);
+		self::assertNull($tile->saveNBTForDisk()->getTag("isMovable"));
 		$tile->close();
+	}
+
+	public function testOriginalSnapshotDoesNotRestoreAChestPairRemovedOnAttach() : void{
+		$world = $this->world();
+		$nbt = CompoundTag::create()->setString("id", "Chest")->setInt(Chest::TAG_PAIRX, 8)->setInt(Chest::TAG_PAIRZ, 0);
+		$chest = TileFactory::getInstance()->createFromData($nbt);
+		self::assertInstanceOf(Chest::class, $chest);
+		$chest->retainOriginalNBT($nbt);
+		$world->addTile($chest, new Vector3(4, 64, 0));
+		self::assertNull($chest->saveNBTForDisk()->getTag(Chest::TAG_PAIRX));
+		$chest->close();
 	}
 
 	public function testChestDropsAPairThatIsNoLongerAdjacent() : void{

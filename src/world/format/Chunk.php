@@ -244,6 +244,32 @@ class Chunk{
 	public function getUnloadedTileNBT() : array{ return $this->unloadedTileNBT; }
 
 	/** @internal */
+	public function retainUnloadedTilesFrom(self $previous, int $chunkX, int $chunkZ) : void{
+		$tiles = $this->unloadedTileNBT === [] ? $previous->unloadedTileNBT : $this->unloadedTileNBT;
+		$this->unloadedTileNBT = [];
+		foreach($tiles as $tag){
+			$x = $tag->getTag(Tile::TAG_X);
+			$y = $tag->getTag(Tile::TAG_Y);
+			$z = $tag->getTag(Tile::TAG_Z);
+			if($x instanceof IntTag && $y instanceof IntTag && $z instanceof IntTag &&
+				($x->getValue() >> self::COORD_BIT_SIZE) === $chunkX &&
+				($z->getValue() >> self::COORD_BIT_SIZE) === $chunkZ &&
+				($y->getValue() >> self::COORD_BIT_SIZE) >= self::MIN_SUBCHUNK_INDEX &&
+				($y->getValue() >> self::COORD_BIT_SIZE) <= self::MAX_SUBCHUNK_INDEX
+			){
+				$localX = $x->getValue() & self::COORD_MASK;
+				$localZ = $z->getValue() & self::COORD_MASK;
+				$oldId = $previous->getBlockStateId($localX, $y->getValue(), $localZ);
+				$newId = $this->getBlockStateId($localX, $y->getValue(), $localZ);
+				if(($oldId >> Block::INTERNAL_STATE_DATA_BITS) !== ($newId >> Block::INTERNAL_STATE_DATA_BITS)){
+					continue;
+				}
+			}
+			$this->unloadedTileNBT[] = $tag;
+		}
+	}
+
+	/** @internal */
 	public function discardUnloadedTileNBTAt(int $x, int $y, int $z) : void{
 		if($this->unloadedTileNBT === []){
 			return;

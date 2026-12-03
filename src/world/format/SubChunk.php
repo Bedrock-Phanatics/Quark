@@ -180,9 +180,7 @@ class SubChunk{
 
 	public function collectGarbage() : void{
 		foreach($this->persistentBlockPalettes as $layer => $palette){
-			$indices = $palette->getIndices();
-			$indices->collectGarbage();
-			if($indices->getBitsPerBlock() === 0 && $indices->get(0, 0, 0) === 0){
+			if($palette->collectGarbage()){
 				unset($this->persistentBlockPalettes[$layer]);
 			}
 		}

@@ -117,8 +117,10 @@ use quark\world\format\Chunk;
 use quark\world\format\io\ChunkData;
 use quark\world\format\io\exception\CorruptedChunkException;
 use quark\world\format\io\GlobalBlockStateHandlers;
+use quark\world\format\io\leveldb\LevelDB;
 use quark\world\format\io\MetadataWorldProvider;
 use quark\world\format\io\WritableWorldProvider;
+use quark\world\format\io\zigrite\ZigriteDB;
 use quark\world\format\SubChunk;
 use quark\world\generator\executor\AsyncGeneratorExecutor;
 use quark\world\generator\executor\GeneratorExecutor;
@@ -2022,12 +2024,17 @@ class World implements ChunkManager{
 	private function saveChunk(int $chunkX, int $chunkZ, int $chunkHash, Chunk $chunk) : void{
 		$entities = self::saveChunkEntities($this->getChunkEntities($chunkX, $chunkZ));
 		$tiles = [];
+		$updatedTiles = [];
+		$discardOriginal = false;
 		foreach($chunk->getTiles() as $tile){
 			$pos = $tile->getPosition();
-			$tiles[] = $tile->saveNBTForDisk()
+			$tiles[] = $tile->saveNBTForDisk($discardOriginal)
 				->setInt(Tile::TAG_X, $pos->getFloorX())
 				->setInt(Tile::TAG_Y, $pos->getFloorY())
 				->setInt(Tile::TAG_Z, $pos->getFloorZ());
+			if($discardOriginal){
+				$updatedTiles[] = $tile;
+			}
 		}
 		array_push($tiles, ...$chunk->getUnloadedTileNBT());
 		$state = self::chunkSaveState($chunk->isPopulated(), $entities, $tiles);
@@ -2044,6 +2051,9 @@ class World implements ChunkManager{
 		}
 		$metadata = $writeMetadata ? $this->metadata?->encodeChunk($chunkHash) : null;
 		$this->provider->saveChunk($chunkX, $chunkZ, new ChunkData($chunk->getSubChunks(), $chunk->isPopulated(), $entities, $tiles, $metadata), $flags);
+		foreach($updatedTiles as $tile){
+			$tile->discardOriginalNBT();
+		}
 		$this->savedChunkStates[$chunkHash] = $state;
 		unset($this->corruptedChunks[$chunkHash]);
 		if($metadataMark !== null){
@@ -3681,11 +3691,7 @@ class World implements ChunkManager{
 		$oldChunk = $this->loadChunk($chunkX, $chunkZ);
 		$this->unlockChunk($chunkX, $chunkZ, null);
 		if($oldChunk !== null && $oldChunk !== $chunk){
-			if($chunk->getUnloadedTileNBT() === []){
-				foreach($oldChunk->getUnloadedTileNBT() as $nbt){
-					$chunk->retainUnloadedTileNBT($nbt);
-				}
-			}
+			$chunk->retainUnloadedTilesFrom($oldChunk, $chunkX, $chunkZ);
 			$deletedTiles = 0;
 			$transferredTiles = 0;
 			foreach($oldChunk->getTiles() as $oldTile){
@@ -4052,7 +4058,10 @@ class World implements ChunkManager{
 		$loadedChunkData = null;
 
 		try{
-			$loadedChunkData = $this->provider->loadChunk($x, $z);
+			$provider = $this->provider;
+			$loadedChunkData = $provider::class === LevelDB::class || $provider instanceof ZigriteDB ?
+				$provider->loadChunkWithNeighbors($x, $z, $this->getChunk(...)) :
+				$provider->loadChunk($x, $z);
 		}catch(CorruptedChunkException $e){
 			$this->logger->critical("Failed to load chunk x=$x z=$z: " . $e->getMessage());
 			if($this->provider instanceof MetadataWorldProvider){
@@ -4189,8 +4198,8 @@ class World implements ChunkManager{
 					continue;
 				}
 
-				$this->addTile($tile, $tilePosition);
 				$tile->retainOriginalNBT($nbt);
+				$this->addTile($tile, $tilePosition);
 				$actualStateId = $this->getBlockAt($x, $y, $z, false)->getStateId();
 				if($expectedStateId !== $actualStateId){
 					//state ID was updated by readStateFromWorld - typically because the block pulled some data from the tile

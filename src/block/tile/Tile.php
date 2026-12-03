@@ -88,18 +88,26 @@ abstract class Tile{
 		$serialized = $this->saveNBT();
 		if(!$original->equals($serialized)){
 			$this->originalNBT = $original;
-			$this->loadedSaveNBT = $serialized;
+			$this->loadedSaveNBT = clone $serialized;
 		}
 	}
 
 	/** @internal */
-	public function saveNBTForDisk() : CompoundTag{
+	public function saveNBTForDisk(bool &$discardOriginal = false) : CompoundTag{
 		$serialized = $this->saveNBT();
-		if($this->originalNBT !== null && $this->loadedSaveNBT?->equals($serialized) === true){
-			return clone $this->originalNBT;
+		$discardOriginal = false;
+		if($this->originalNBT !== null){
+			if($this->loadedSaveNBT?->equals($serialized) === true){
+				return clone $this->originalNBT;
+			}
+			$discardOriginal = true;
 		}
-		$this->originalNBT = $this->loadedSaveNBT = null;
 		return $serialized;
+	}
+
+	/** @internal */
+	public function discardOriginalNBT() : void{
+		$this->originalNBT = $this->loadedSaveNBT = null;
 	}
 
 	public function getCleanedNBT() : ?CompoundTag{

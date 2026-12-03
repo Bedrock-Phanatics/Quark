@@ -88,6 +88,7 @@ abstract class BedrockWorldProvider extends BaseWorldProvider implements Metadat
 	private const CAVES_CLIFFS_EXPERIMENTAL_SUBCHUNK_KEY_OFFSET = 4;
 
 	private const PALETTE_CACHE_SIZE = 16384;
+	private const MAX_CACHED_PALETTE_ENTRY_BYTES = 1024;
 
 	/**
 	 * Block states already decoded from raw palette NBT. Only successful decodes are kept, since they cannot change
@@ -197,10 +198,12 @@ abstract class BedrockWorldProvider extends BaseWorldProvider implements Metadat
 				}catch(BlockStateSerializeException){
 					$preserve = true;
 				}
-				if(count($this->paletteStateIds) >= self::PALETTE_CACHE_SIZE){
-					$this->paletteStateIds = [];
+				if($length <= self::MAX_CACHED_PALETTE_ENTRY_BYTES){
+					if(count($this->paletteStateIds) >= self::PALETTE_CACHE_SIZE){
+						$this->paletteStateIds = [];
+					}
+					$this->paletteStateIds[$rawState] = [$stateId, $preserve, $legacyStair];
 				}
-				$this->paletteStateIds[$rawState] = [$stateId, $preserve, $legacyStair];
 			}catch(BlockStateDeserializeException|\pocketmine\nbt\NbtException $e){
 				$blockDecodeErrors[$e->getMessage()][] = $i;
 				$stateId = $this->blockStateDeserializer->deserialize(GlobalBlockStateHandlers::getUnknownBlockStateData());
@@ -690,14 +693,22 @@ abstract class BedrockWorldProvider extends BaseWorldProvider implements Metadat
 	 * @throws CorruptedChunkException
 	 */
 	public function loadChunk(int $chunkX, int $chunkZ) : ?LoadedChunkData{
+		return $this->loadChunkWithNeighbors($chunkX, $chunkZ, null);
+	}
+
+	/**
+	 * @internal
+	 * @param (\Closure(int, int) : ?Chunk)|null $getLoadedNeighbor
+	 */
+	public function loadChunkWithNeighbors(int $chunkX, int $chunkZ, ?\Closure $getLoadedNeighbor) : ?LoadedChunkData{
 		$loaded = $this->loadChunkData($chunkX, $chunkZ);
-		if($loaded !== null && $this->repairLegacyStairs($chunkX, $chunkZ, $loaded->getData())){
+		if($loaded !== null && $this->repairLegacyStairs($chunkX, $chunkZ, $loaded->getData(), $getLoadedNeighbor)){
 			return new LoadedChunkData($loaded->getData(), true, $loaded->getFixerFlags());
 		}
 		return $loaded;
 	}
 
-	private function loadChunkData(int $chunkX, int $chunkZ) : ?LoadedChunkData{
+	private function loadChunkData(int $chunkX, int $chunkZ, bool $terrainOnly = false) : ?LoadedChunkData{
 		$records = $this->readChunkRecords($chunkX, $chunkZ);
 		$chunkVersion = self::readVersion($records);
 		if($chunkVersion === null){
@@ -772,7 +783,7 @@ abstract class BedrockWorldProvider extends BaseWorldProvider implements Metadat
 		}
 
 		$entities = [];
-		if(($entityData = $records[ChunkDataKey::ENTITIES] ?? "") !== ""){
+		if(!$terrainOnly && ($entityData = $records[ChunkDataKey::ENTITIES] ?? "") !== ""){
 			try{
 				$entities = array_map(fn(TreeRoot $root) => $root->mustGetCompoundTag(), NativeNbt::readMultiple($entityData, NativeNbt::BEDROCK));
 			}catch(NbtException|NbtDataException $e){
@@ -781,7 +792,7 @@ abstract class BedrockWorldProvider extends BaseWorldProvider implements Metadat
 		}
 
 		$tiles = [];
-		if(($tileData = $records[ChunkDataKey::BLOCK_ENTITIES] ?? "") !== ""){
+		if(!$terrainOnly && ($tileData = $records[ChunkDataKey::BLOCK_ENTITIES] ?? "") !== ""){
 			try{
 				$tiles = array_map(fn(TreeRoot $root) => $root->mustGetCompoundTag(), NativeNbt::readMultiple($tileData, NativeNbt::BEDROCK));
 			}catch(NbtException|NbtDataException $e){
@@ -806,7 +817,8 @@ abstract class BedrockWorldProvider extends BaseWorldProvider implements Metadat
 		);
 	}
 
-	private function repairLegacyStairs(int $chunkX, int $chunkZ, ChunkData $data) : bool{
+	/** @param (\Closure(int, int) : ?Chunk)|null $getLoadedNeighbor */
+	private function repairLegacyStairs(int $chunkX, int $chunkZ, ChunkData $data, ?\Closure $getLoadedNeighbor) : bool{
 		$repaired = false;
 		$neighbors = [];
 		$registry = RuntimeBlockStateRegistry::getInstance();
@@ -833,7 +845,7 @@ abstract class BedrockWorldProvider extends BaseWorldProvider implements Metadat
 							continue;
 						}
 						$complete = true;
-						$shape = $stair->calculateShape(function(int $face) use ($sub, $subY, $x, $y, $z, $chunkX, $chunkZ, $registry, &$neighbors, &$complete) : Block{
+						$shape = $stair->calculateShape(function(int $face) use ($sub, $subY, $x, $y, $z, $chunkX, $chunkZ, $registry, $getLoadedNeighbor, &$neighbors, &$complete) : Block{
 							[$dx, , $dz] = Facing::OFFSET[$face];
 							$nx = $x + $dx;
 							$nz = $z + $dz;
@@ -845,7 +857,8 @@ abstract class BedrockWorldProvider extends BaseWorldProvider implements Metadat
 							$key = "$cx:$cz";
 							if(!array_key_exists($key, $neighbors)){
 								try{
-									$neighbors[$key] = $this->loadChunkData($chunkX + $cx, $chunkZ + $cz)?->getData()->getSubChunks();
+									$neighbors[$key] = ($getLoadedNeighbor !== null ? $getLoadedNeighbor($chunkX + $cx, $chunkZ + $cz)?->getSubChunks() : null) ??
+										$this->loadChunkData($chunkX + $cx, $chunkZ + $cz, terrainOnly: true)?->getData()->getSubChunks();
 								}catch(CorruptedChunkException){
 									$neighbors[$key] = false;
 								}

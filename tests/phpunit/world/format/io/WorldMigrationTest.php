@@ -244,6 +244,11 @@ final class WorldMigrationTest extends TestCase{
 				chr($blocks->getBitsPerBlock() << 1) . $blocks->getWordArray() . pack("V", count($palette)) . implode("", $palette));
 		}
 
+		$db->put(LevelDB::chunkIndex(-1, 2) . ChunkDataKey::BLOCK_ENTITIES, "\x0a");
+		$liveNeighbor = new Chunk([], true);
+		$withNeighbor = $level->loadChunkWithNeighbors(-2, 2, static fn(int $x, int $z) : ?Chunk => $x === -1 && $z === 2 ? $liveNeighbor : null);
+		self::assertSame($main->getStateId(), $withNeighbor?->getData()->getSubChunks()[-4]->getBlockStateId(15, 7, 5));
+
 		$check = static function(LevelDB|ZigriteDB $provider) use ($main) : LoadedChunkData{
 			$loaded = $provider->loadChunk(-2, 2);
 			self::assertNotNull($loaded);
@@ -302,6 +307,8 @@ final class WorldMigrationTest extends TestCase{
 		self::assertNotSame(VanillaBlocks::AIR()->getStateId(), $placeholder);
 		$sub->setBlockStateId(7, 6, 5, VanillaBlocks::STONE()->getStateId());
 		$sub->setBlockStateId(7, 6, 5, $placeholder);
+		$sub->collectGarbage();
+		self::assertCount(3, $sub->getPersistentBlockPalette(0)?->getStates() ?? []);
 		$zigrite->saveChunk(-1, 4, new ChunkData($chunk->getSubChunks(), true, [], []), Chunk::DIRTY_FLAGS_ALL);
 		$zigrite->flush();
 		$zigrite->close();
