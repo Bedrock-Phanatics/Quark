@@ -59,19 +59,13 @@ runs:
         SOURCES_PATH: ${{ runner.temp }}\quark-php-sdk
       run: ./windows-compile-vs.ps1
 
-    - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-      if: steps.runtime.outputs.cache-hit != 'true'
-      with:
-        path: build/php/bin
-        key: ${{ steps.runtime.outputs.cache-primary-key }}
-
     - name: Extract and validate runtime package
       shell: bash
       run: |
         set -euo pipefail
         runtime="$RUNNER_TEMP/quark-php"
         if [ "$RUNNER_OS" = Windows ]; then
-          #tar reads D: as a remote host
+          # tar reads D: as a remote host
           runtime="$(cygpath -u "$runtime")"
         fi
         mkdir -p "$runtime/empty-ini"
@@ -117,11 +111,11 @@ runs:
           python build/php/tests/validate-package.py "$runtime/runtime.tar.gz"
         fi
 
-    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+    - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      if: steps.runtime.outputs.cache-hit != 'true'
       with:
-        name: quark-runtime-${{ runner.os }}-${{ runner.arch }}
-        path: ${{ runner.temp }}/quark-php/runtime.tar.gz
-        if-no-files-found: error
+        path: build/php/bin
+        key: ${{ steps.runtime.outputs.cache-primary-key }}
 
     - name: Locate Composer cache
       id: composer-cache

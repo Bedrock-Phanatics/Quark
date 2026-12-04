@@ -32,6 +32,14 @@ jobs:
         with:
           php: ${{ inputs.php }}
 
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: quark-runtime-${{ runner.os }}-${{ runner.arch }}
+          path: ${{ runner.temp }}/quark-php/runtime.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
       - name: Validate Composer metadata and runtime
         run: |
           # The protocol fork is deliberately pinned to a commit for reproducibility.
@@ -43,6 +51,7 @@ jobs:
       - name: Verify generated code is reproducible
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: |
+          trap 'git restore -- generated && git clean -fd -- generated' EXIT
           for pass in 1 2; do
             echo "Clean generation pass $pass"
             rm -rf generated
@@ -53,8 +62,17 @@ jobs:
           php build/codegen/check-file-collisions.php
 
       # Analysis results match across platforms so Linux covers it
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && runner.os == 'Linux' }}
+        with:
+          path: ${{ runner.temp }}/phpstan/resultCache.php
+          key: phpstan-${{ runner.os }}-${{ inputs.php }}-${{ hashFiles('composer.lock') }}-${{ github.sha }}
+          restore-keys: phpstan-${{ runner.os }}-${{ inputs.php }}-${{ hashFiles('composer.lock') }}-
+
       - name: Run PHPStan
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' && runner.os != 'Windows' }}
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && runner.os == 'Linux' }}
+        env:
+          TMPDIR: ${{ runner.temp }}
         run: php vendor/bin/phpstan analyze --no-progress --memory-limit=2G
 
       - name: Run PHPUnit
@@ -62,6 +80,14 @@ jobs:
         # The suite takes about 1.5 minutes; a hang should fail fast instead of holding the runner for the job timeout
         timeout-minutes: 10
         run: php vendor/bin/phpunit --bootstrap vendor/autoload.php --fail-on-warning --display-warnings tests/phpunit
+
+      - name: Run Docker smoke tests
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && runner.os == 'Linux' }}
+        timeout-minutes: 10
+        run: |
+          docker buildx build --load --build-context php-runtime=./build/php/bin \
+            --build-arg GIT_HASH="$GITHUB_SHA" -f docker/Dockerfile -t local-quark .
+          bash docker/test.sh local-quark
 
       # make-server removes development dependencies, so integration must run last.
       - name: Run integration tests

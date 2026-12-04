@@ -10,6 +10,9 @@ permissions:
 jobs:
   delabel:
     name: Remove label
+    if: >-
+      contains(github.event.pull_request.labels.*.name, 'Status: Waiting on Author') ||
+      contains(github.event.pull_request.labels.*.name, 'Stale')
     runs-on: ubuntu-latest
 
     steps:

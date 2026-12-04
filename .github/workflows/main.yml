@@ -28,12 +28,8 @@ jobs:
     with:
       php: ${{ matrix.php }}
 
-  docker:
-    name: Docker smoke tests
-    uses: ./.github/workflows/docker-image-ci.yml
-
   codestyle:
-    name: Code Style checks
+    name: Code Style, ShellCheck and translations
     runs-on: ubuntu-22.04
     timeout-minutes: 10
 
@@ -54,33 +50,11 @@ jobs:
       - name: Run PHP-CS-Fixer
         run: php-cs-fixer fix --dry-run --diff --ansi
 
-  shellcheck:
-    name: ShellCheck
-    runs-on: ubuntu-22.04
-    timeout-minutes: 10
-
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-
       - name: Run ShellCheck
-        run: git ls-files '*.sh' | xargs shellcheck
-
-  translations:
-    name: Translation checks
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-
-      - name: Setup PHP
-        uses: shivammathur/setup-php@f3e473d116dcccaddc5834248c87452386958240 # 2.37.2
-        with:
-          php-version: 8.4
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: git ls-files -z -- '*.sh' | xargs -0 -r shellcheck
 
       - name: Verify translations
-        run: php .github/workflows/verify-translations.php ${{ github.workspace }}/resources/translations
+        if: ${{ !cancelled() }}
+        run: php .github/workflows/verify-translations.php resources/translations
