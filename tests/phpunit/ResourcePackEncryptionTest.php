@@ -314,7 +314,7 @@ final class ResourcePackEncryptionTest extends TestCase{
 		$keyTarget = $this->packs . DIRECTORY_SEPARATOR . "target.key";
 		$keyLink = $this->packs . DIRECTORY_SEPARATOR . "linked.key";
 		file_put_contents($keyTarget, str_repeat("T", 32));
-		if(!symlink($keyTarget, $keyLink)){
+		if(!@symlink($keyTarget, $keyLink)){
 			self::markTestSkipped("Symlinks are unavailable");
 		}
 		$this->writeConfig(["invalid-key.zip"], ["enabled" => true, "key-file" => "linked.key"]);

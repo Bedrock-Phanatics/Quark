@@ -46,6 +46,7 @@ use function array_diff_key;
 use function array_key_exists;
 use function array_keys;
 use function array_merge;
+use function assert;
 use function class_exists;
 use function count;
 use function dirname;
@@ -257,6 +258,7 @@ class PluginManager{
 	private function movePluginConfigFiles(string $source, string $destination, ?string $skip = null) : void{
 		Filesystem::ensureDirectory($destination);
 		foreach(new \FilesystemIterator($source) as $entry){
+			assert($entry instanceof \SplFileInfo);
 			$name = $entry->getFilename();
 			if((PHP_OS_FAMILY === "Windows" ? strtolower($name) : $name) === $skip){
 				continue;

@@ -88,9 +88,9 @@ final class MessageLocalizationTest extends TestCase{
 	 */
 	#[DataProvider("messages")]
 	public function testOutgoingText(Translatable|string $message, bool $forceLanguage, bool $jukebox, int $type, bool $localize, string $text, array $parameters) : void{
-		$player = TestCommandSender::closedPlayer($this->createStub(Player::class));
+		$player = TestCommandSender::closedPlayer(self::createStub(Player::class));
 		$player->method("getLanguage")->willReturn(new Language("eng"));
-		$server = $this->createStub(Server::class);
+		$server = self::createStub(Server::class);
 		$server->method("isLanguageForced")->willReturn($forceLanguage);
 		$session = $this->createPartialMock(NetworkSession::class, ["sendDataPacket"]);
 		(new ReflectionProperty(NetworkSession::class, "player"))->setValue($session, $player);

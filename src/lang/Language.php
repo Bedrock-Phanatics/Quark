@@ -27,8 +27,6 @@ use quark\utils\Utils;
 use Symfony\Component\Filesystem\Path;
 use function array_filter;
 use function array_map;
-use function array_slice;
-use function array_values;
 use function count;
 use function explode;
 use function file_exists;
@@ -224,15 +222,19 @@ class Language{
 			}
 		}
 
-		foreach($parameters as $i => $parameter){
+		$clientParameters = [];
+		foreach(Utils::promoteKeys($parameters) as $i => $parameter){
 			if($parameter instanceof Translatable){
-				$parameters[$i] = $parameter = $this->translate($parameter);
+				$parameter = $this->translate($parameter);
 			}
 			if($baseText !== null){
 				$baseText = str_replace("{%$i}", $parameter, $baseText);
 			}
+			if(count($clientParameters) < $remaining){
+				$clientParameters[] = $parameter;
+			}
 		}
-		return [$baseText ?? $key, array_values(array_slice($parameters, 0, $remaining)), $localize];
+		return [$baseText ?? $key, $clientParameters, $localize];
 	}
 
 	protected function internalGet(string $id) : ?string{

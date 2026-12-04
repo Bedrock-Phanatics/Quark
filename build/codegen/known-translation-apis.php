@@ -57,6 +57,7 @@ use const SORT_STRING;
 use const STDERR;
 
 const PARAMETER_REGEX = '/{%(.+?)}/';
+const CLIENT_LANGUAGE_URL = 'https://raw.githubusercontent.com/Mojang/bedrock-samples/15701fa9c13923f12662984c32c124327e40e3d3/resource_pack/texts/en_US.lang';
 
 require dirname(__DIR__, 2) . '/vendor/autoload.php';
 
@@ -225,7 +226,9 @@ HEADER);
 	echo "Done generating KnownTranslationFactory.\n";
 }
 
-/** @param array<string, string> $languageDefinitions */
+/**
+ * @param array<string, string> $languageDefinitions
+ */
 function generate_client_translation_keys(array $languageDefinitions, string $fileHeader, string $clientLanguagePath) : void{
 	$clientDefinitions = [];
 	foreach(Utils::assumeNotFalse(file($clientLanguagePath)) as $line){
@@ -252,7 +255,7 @@ final class ClientTranslationKeys{
 
 HEADER);
 	ksort($languageDefinitions, SORT_STRING);
-	foreach($languageDefinitions as $key => $serverText){
+	foreach(Utils::stringifyKeys($languageDefinitions) as $key => $serverText){
 		if(isset($clientDefinitions[$key])){
 			preg_match_all(PARAMETER_REGEX, $serverText, $serverParameters);
 			$clientCount = preg_match_all('/%(?:\d+\$)?[sdif]/', $clientDefinitions[$key]);
@@ -276,6 +279,4 @@ if($lang === false){
 generate_known_translation_keys($lang, $fileHeader);
 generate_known_translation_parameter_info($lang, $fileHeader);
 generate_known_translation_factory($lang, $fileHeader);
-if(isset($argv[1])){
-	generate_client_translation_keys($lang, $fileHeader, $argv[1]);
-}
+generate_client_translation_keys($lang, $fileHeader, $argv[1] ?? CLIENT_LANGUAGE_URL);

@@ -79,6 +79,7 @@ use function strpbrk;
 use function strtolower;
 use function strval;
 use function trim;
+use const PHP_OS_FAMILY;
 use const SCANDIR_SORT_NONE;
 use const SORT_STRING;
 
@@ -420,6 +421,13 @@ class WorldManager{
 	private function resolvedPath(string $path) : string{
 		$resolved = realpath($path);
 		if($resolved !== false){
+			// Windows can return an 8.3 path stored in a symlink instead of the canonical long path.
+			if(PHP_OS_FAMILY === "Windows"){
+				$canonical = realpath($resolved);
+				if($canonical !== false){
+					$resolved = $canonical;
+				}
+			}
 			return strtolower(str_replace("\\", "/", $resolved));
 		}
 		$parent = dirname($path);
