@@ -989,6 +989,7 @@ PHP;
 	}
 
 	public function testBrokenStdoutFallsBackToStderrWithFileLoggingDisabled() : void{
+		$stderr = $this->root . "/broken-stdout.stderr";
 		$code = <<<'PHP'
 require $argv[1] . "/vendor/autoload.php";
 $logger = new \quark\utils\MainLogger(null, false, "Test", new DateTimeZone("UTC"));
@@ -1000,21 +1001,26 @@ $logger->output("Pulse output after broken stdout");
 $logger->error("critical error after broken stdout");
 $logger->shutdownLogWriterThread();
 PHP;
-		$process = proc_open([PHP_BINARY, "-dopcache.enable_cli=0", "-r", $code, dirname(__DIR__, 2)], [0 => ["pipe", "r"], 1 => ["socket"], 2 => ["pipe", "w"]], $pipes);
+		$process = proc_open([PHP_BINARY, "-dopcache.enable_cli=0", "-r", $code, dirname(__DIR__, 2)], [0 => ["pipe", "r"], 1 => ["socket"], 2 => ["file", $stderr, "wb"]], $pipes);
 		self::assertIsResource($process);
 		fclose($pipes[0]);
 		fclose($pipes[1]);
 		try{
 			$deadline = hrtime(true) + 3000000000;
-			while(proc_get_status($process)["running"] && hrtime(true) < $deadline){ usleep(1000); }
-			self::assertFalse(proc_get_status($process)["running"], "Broken stdout prevented shutdown");
-			$errors = stream_get_contents($pipes[2]);
+			$status = proc_get_status($process);
+			while($status["running"] && hrtime(true) < $deadline){
+				usleep(1000);
+				$status = proc_get_status($process);
+			}
+			self::assertFalse($status["running"], "Broken stdout prevented shutdown");
+			$errors = Filesystem::fileGetContents($stderr);
+			self::assertSame(0, $status["exitcode"], $errors);
 			foreach(["command response after broken stdout", "Pulse output after broken stdout", "critical error after broken stdout"] as $message){
 				self::assertStringContainsString($message, $errors);
 			}
 		}finally{
 			if(proc_get_status($process)["running"]){ proc_terminate($process, 9); }
-			fclose($pipes[2]); proc_close($process);
+			proc_close($process);
 		}
 	}
 
