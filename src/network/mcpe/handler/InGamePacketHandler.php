@@ -130,7 +130,6 @@ use const JSON_THROW_ON_ERROR;
 #[SilentDiscard(LevelSoundEventPacket::class, comment: "Sounds are always handled server side")]
 #[SilentDiscard(MobArmorEquipmentPacket::class, comment: "Not needed")]
 #[SilentDiscard(MovePlayerPacket::class, comment: "Not needed, noisy debug when landing on ground")]
-#[SilentDiscard(NetworkStackLatencyPacket::class, comment: "Not used, noisy debug")]
 #[SilentDiscard(PlayerHotbarPacket::class, comment: "Not needed")]
 #[SilentDiscard(SetActorMotionPacket::class, comment: "Not needed, erroneously sent by client when in a vehicle")]
 #[SilentDiscard(SpawnExperienceOrbPacket::class, comment: "XP drops should be server-calculated")]
@@ -176,6 +175,11 @@ class InGamePacketHandler extends PacketHandler{
 		private NetworkSession $session,
 		private InventoryManager $inventoryManager
 	){}
+
+	public function handleNetworkStackLatency(NetworkStackLatencyPacket $packet) : bool{
+		$this->session->handleStackPingResponse($packet);
+		return true;
+	}
 
 	public function handleText(TextPacket $packet) : bool{
 		if($packet->type === TextPacket::TYPE_CHAT){

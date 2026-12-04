@@ -31,6 +31,7 @@ use pocketmine\network\mcpe\protocol\AvailableCommandsPacket;
 use pocketmine\network\mcpe\protocol\ContainerClosePacket;
 use pocketmine\network\mcpe\protocol\ContainerOpenPacket;
 use pocketmine\network\mcpe\protocol\LoginPacket;
+use pocketmine\network\mcpe\protocol\NetworkStackLatencyPacket;
 use pocketmine\network\mcpe\protocol\ProtocolInfo;
 use pocketmine\network\mcpe\protocol\RequestChunkRadiusPacket;
 use pocketmine\network\mcpe\protocol\SetTimePacket;
@@ -44,6 +45,7 @@ use quark\command\SimpleCommandMap;
 use quark\command\TestCommandSender;
 use quark\entity\Skin;
 use quark\lang\Language;
+use quark\network\mcpe\handler\InGamePacketHandler;
 use quark\network\mcpe\protocol\EncodedPacket;
 use quark\network\NetworkSessionManager;
 use quark\network\PacketHandlingException;
@@ -62,6 +64,8 @@ use Ramsey\Uuid\Uuid;
 use Vow\CancelledException;
 use Vow\Deferred;
 use function array_map;
+use function hrtime;
+use function intdiv;
 use function str_repeat;
 use function strlen;
 
@@ -113,6 +117,50 @@ final class NetworkSessionTest extends TestCase{
 			public function close(string $reason = "unknown reason") : void{}
 		});
 		return $session;
+	}
+
+	public function testStackPingUsesOnlyThePendingResponse() : void{
+		$session = $this->getMockBuilder(NetworkSession::class)
+			->disableOriginalConstructor()
+			->onlyMethods(["sendDataPacket"])
+			->getMock();
+		$probe = null;
+		$session->expects(self::once())->method("sendDataPacket")->willReturnCallback(
+			static function(NetworkStackLatencyPacket $packet) use (&$probe) : bool{
+				$probe = $packet;
+				return true;
+			}
+		);
+		$handler = new \ReflectionClass(InGamePacketHandler::class)->newInstanceWithoutConstructor();
+		new \ReflectionProperty(InGamePacketHandler::class, "session")->setValue($handler, $session);
+
+		new \ReflectionMethod(NetworkSession::class, "sendStackPingProbe")->invoke($session, 10);
+		self::assertInstanceOf(NetworkStackLatencyPacket::class, $probe);
+		self::assertTrue($probe->needResponse);
+		$this->set($session, "stackPingSentAt", hrtime(true) - 20_000_000);
+		$probe->handle($handler);
+		NetworkStackLatencyPacket::response(0)->handle($handler);
+		self::assertNull($session->getPing());
+
+		$response = NetworkStackLatencyPacket::response(intdiv($probe->timestamp, 1000));
+		$response->handle($handler);
+		$ping = $session->getPing();
+		self::assertNotNull($ping);
+		self::assertGreaterThanOrEqual(20, $ping);
+
+		$this->set($session, "stackPingSentAt", hrtime(true) - 1_000_000_000);
+		$response->handle($handler);
+		self::assertSame($ping, $session->getPing());
+
+		$this->set($session, "stackPingTimestamp", 43_000);
+		$this->set($session, "stackPingSentAt", hrtime(true) - 5_000_000_000);
+		$session->handleStackPingResponse(NetworkStackLatencyPacket::response(43_000));
+		self::assertSame($ping, $session->getPing());
+
+		$this->set($session, "stackPingTimestamp", 44_000);
+		$this->set($session, "stackPingSentAt", hrtime(true) - 2_000_000_000);
+		$session->handleStackPingResponse(NetworkStackLatencyPacket::response(44_000));
+		self::assertGreaterThanOrEqual(2000, $session->getPing());
 	}
 
 	/**

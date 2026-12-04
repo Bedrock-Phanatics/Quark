@@ -401,7 +401,8 @@ final class BedwireInterface implements AdvancedNetworkInterface{
 			$port,
 			//always set, so sessions skip Bedrock encryption, which NetherNet's DTLS already provides
 			$identity,
-			true
+			true,
+			measureStackLatency: true
 		);
 		$this->sessions[$sessionId] = $session;
 		$this->sessionIds[spl_object_id($session)] = $sessionId;

@@ -39,6 +39,7 @@ use pocketmine\network\mcpe\protocol\LoginPacket;
 use pocketmine\network\mcpe\protocol\ModalFormRequestPacket;
 use pocketmine\network\mcpe\protocol\MovePlayerPacket;
 use pocketmine\network\mcpe\protocol\NetworkChunkPublisherUpdatePacket;
+use pocketmine\network\mcpe\protocol\NetworkStackLatencyPacket;
 use pocketmine\network\mcpe\protocol\OpenSignPacket;
 use pocketmine\network\mcpe\protocol\Packet;
 use pocketmine\network\mcpe\protocol\PacketDecodeException;
@@ -137,11 +138,14 @@ use function array_push;
 use function bin2hex;
 use function chr;
 use function count;
+use function hrtime;
 use function implode;
+use function intdiv;
 use function is_string;
 use function json_encode;
 use function ord;
 use function random_bytes;
+use function random_int;
 use function str_split;
 use function strcasecmp;
 use function strlen;
@@ -181,6 +185,9 @@ class NetworkSession{
 	private ?Player $player = null;
 	private ?PlayerInfo $info = null;
 	private ?int $ping = null;
+	private ?int $nextStackPingTick = null;
+	private ?int $stackPingTimestamp = null;
+	private int $stackPingSentAt = 0;
 
 	private ?PacketHandler $handler = null;
 	/**
@@ -294,8 +301,10 @@ class NetworkSession{
 		private string $ip,
 		private int $port,
 		private ?TransportIdentityKey $transportIdentityKey = null,
-		private bool $transportEncrypted = false
+		private bool $transportEncrypted = false,
+		bool $measureStackLatency = false
 	){
+		$this->nextStackPingTick = $measureStackLatency ? 0 : null;
 		$this->logger = new \quark\log\SourceLogger($this->server->getLogger(), $this->getLogPrefix());
 
 		$this->compressedQueue = new \SplQueue();
@@ -458,6 +467,31 @@ class NetworkSession{
 	 */
 	public function updatePing(int $ping) : void{
 		$this->ping = $ping;
+	}
+
+	private function sendStackPingProbe(int $tick) : void{
+		$this->nextStackPingTick = $tick + 100;
+		$timestamp = random_int(1, 0xffffffff) * 1000;
+		$this->stackPingSentAt = hrtime(true);
+		$this->stackPingTimestamp = $this->sendDataPacket(NetworkStackLatencyPacket::request($timestamp)) ? $timestamp : null;
+	}
+
+	/** @internal */
+	public function handleStackPingResponse(NetworkStackLatencyPacket $packet) : void{
+		$timestamp = $this->stackPingTimestamp;
+		if($timestamp === null || $packet->needResponse){
+			return;
+		}
+		// Some clients divide the timestamp by 1000 before echoing it.
+		if($packet->timestamp !== $timestamp && $packet->timestamp !== intdiv($timestamp, 1000)){
+			return;
+		}
+
+		$this->stackPingTimestamp = null;
+		$elapsed = hrtime(true) - $this->stackPingSentAt;
+		if($elapsed < 5_000_000_000){
+			$this->updatePing(intdiv($elapsed, 1_000_000));
+		}
 	}
 
 	public function getHandler() : ?PacketHandler{
@@ -2125,6 +2159,13 @@ class NetworkSession{
 				$this->syncAvailableCommands();
 			}
 		}
+		if($this->nextStackPingTick !== null && $this->handler instanceof InGamePacketHandler){
+			$tick = $this->server->getTick();
+			if($tick >= $this->nextStackPingTick){
+				$this->sendStackPingProbe($tick);
+			}
+		}
+
 		$playerNetworkSendInventorySyncScope = PulseZones::$playerNetworkSendInventorySync->start();
 		try{
 			$this->invManager?->flushPendingUpdates();
