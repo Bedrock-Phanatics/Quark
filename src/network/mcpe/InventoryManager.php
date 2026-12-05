@@ -83,6 +83,7 @@ use function get_class;
 use function is_int;
 use function max;
 use function spl_object_id;
+use function strlen;
 
 /**
  * @phpstan-type ContainerOpenClosure \Closure(int $id, InventoryWindow $window) : (list<ClientboundPacket>|null)
@@ -526,8 +527,15 @@ class InventoryManager implements InventoryListener{
 	 * client-provided NBT is consistently sorted.
 	 */
 	private function itemStackExtraDataEqual(ItemStack $left, ItemStack $right) : bool{
-		if($left->getRawExtraData() === $right->getRawExtraData()){
+		$leftRaw = $left->getRawExtraData();
+		$rightRaw = $right->getRawExtraData();
+		if($leftRaw === $rightRaw){
 			return true;
+		}
+		if(strlen($leftRaw) !== strlen($rightRaw)){
+			//the same tags in another order encode to the same length, and this keeps a client prediction from making
+			//us decode more than the server's own item
+			return false;
 		}
 
 		$typeConverter = $this->session->getTypeConverter();
