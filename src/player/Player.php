@@ -2142,6 +2142,10 @@ class Player extends Human implements CommandSender, ChunkListener, IPlayer, Nev
 	}
 
 	public function pickBlock(Vector3 $pos, bool $addTileNBT) : bool{
+		//picking reads the block's tile, which would load its chunk wherever the client pointed
+		if(!$this->canInteract($pos->add(0.5, 0.5, 0.5), $this->isCreative() ? self::MAX_REACH_DISTANCE_CREATIVE : self::MAX_REACH_DISTANCE_SURVIVAL)){
+			return true;
+		}
 		$block = $this->getWorld()->getBlock($pos);
 		if($block instanceof UnknownBlock){
 			return true;
@@ -2221,8 +2225,8 @@ class Player extends Human implements CommandSender, ChunkListener, IPlayer, Nev
 	 * @return bool if an action took place successfully
 	 */
 	public function attackBlock(Vector3 $pos, int $face) : bool{
-		if($pos->distanceSquared($this->location) > 10000){
-			return false; //TODO: maybe this should throw an exception instead?
+		if(!$this->canInteract($pos->add(0.5, 0.5, 0.5), $this->isCreative() ? self::MAX_REACH_DISTANCE_CREATIVE : self::MAX_REACH_DISTANCE_SURVIVAL)){
+			return false;
 		}
 
 		$target = $this->getWorld()->getBlock($pos);

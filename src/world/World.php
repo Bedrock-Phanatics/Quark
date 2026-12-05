@@ -3293,10 +3293,11 @@ class World implements ChunkManager{
 		if($clickVector === null){
 			$clickVector = new Vector3(0.0, 0.0, 0.0);
 		}else{
+			//comparisons send NaN to 0, which min() and max() would pass through
 			$clickVector = new Vector3(
-				min(1.0, max(0.0, $clickVector->x)),
-				min(1.0, max(0.0, $clickVector->y)),
-				min(1.0, max(0.0, $clickVector->z))
+				min(1.0, $clickVector->x > 0.0 ? $clickVector->x : 0.0),
+				min(1.0, $clickVector->y > 0.0 ? $clickVector->y : 0.0),
+				min(1.0, $clickVector->z > 0.0 ? $clickVector->z : 0.0)
 			);
 		}
 
