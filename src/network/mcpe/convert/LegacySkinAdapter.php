@@ -34,6 +34,7 @@ use function json_decode;
 use function json_encode;
 use function random_bytes;
 use function str_repeat;
+use function strlen;
 use const JSON_THROW_ON_ERROR;
 
 class LegacySkinAdapter implements SkinAdapter{
@@ -41,6 +42,8 @@ class LegacySkinAdapter implements SkinAdapter{
 	private const MAX_PERSONA_PIECES = 64;
 	private const MAX_PIECE_TINT_COLORS = 16;
 	private const MAX_IMAGE_SIZE = 4096;
+	/** Geometry is decoded and re-encoded on the main thread. This is what fits in a client data JWT after base64. */
+	private const MAX_GEOMETRY_DATA_BYTES = 3 * 1024 * 1024 / 4 * 3;
 
 	public function toSkinData(Skin $skin) : SkinData{
 		$capeData = $skin->getCapeData();
@@ -88,6 +91,10 @@ class LegacySkinAdapter implements SkinAdapter{
 	private static function checkLimits(SkinData $data) : void{
 		if(count($data->getAnimations()) > self::MAX_ANIMATIONS || count($data->getPersonaPieces()) > self::MAX_PERSONA_PIECES || count($data->getPieceTintColors()) > self::MAX_PIECE_TINT_COLORS){
 			throw new InvalidSkinException("Skins may have at most " . self::MAX_ANIMATIONS . " animations, " . self::MAX_PERSONA_PIECES . " persona pieces and " . self::MAX_PIECE_TINT_COLORS . " piece tints");
+		}
+		$geometrySize = strlen($data->getGeometryDataJson());
+		if($geometrySize > self::MAX_GEOMETRY_DATA_BYTES){
+			throw new InvalidSkinException("Geometry data must be at most " . self::MAX_GEOMETRY_DATA_BYTES . " bytes, got $geometrySize bytes");
 		}
 		self::checkImage($data->getSkinImage());
 		self::checkImage($data->getCapeImage());

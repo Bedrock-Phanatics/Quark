@@ -164,6 +164,8 @@ class NetworkSession{
 	private const int INCOMING_PACKET_BATCH_HARD_LIMIT = 300;
 	//how long a client may stay on a dimension loading screen after it was told to spawn
 	private const int DIMENSION_CHANGE_TIMEOUT_TICKS = 600;
+	//how long a player already counted online may take to load spawn terrain and report itself initialized
+	private const int SPAWN_TIMEOUT_SECONDS = 120;
 	private const int STACK_PING_INTERVAL_TICKS = 100;
 	private const int STACK_PING_TIMEOUT_NS = 5_000_000_000;
 
@@ -204,6 +206,7 @@ class NetworkSession{
 	private bool $loggedIn = false;
 	private bool $authenticated = false;
 	private int $connectTime;
+	private int $spawnDeadline = PHP_INT_MAX;
 	private ?CompoundTag $cachedOfflinePlayerData = null;
 
 	private ?EncryptionContext $cipher = null;
@@ -834,6 +837,13 @@ class NetworkSession{
 				}catch(PacketDecodeException $e){
 					if($network !== null && $window !== null){ $network->count($window, PulseNetwork::DECODE_FAILED); }
 					$this->recordNetworkSecurityEvent("packet.malformed", "reject_batch", $packetId, $e->observed, $e->limit);
+					throw PacketHandlingException::wrap($e);
+				}catch(\Throwable $e){
+					//decoding only reads the buffer, so anything else it throws is a protocol library gap a client found,
+					//which must cost that client its session, not crash the server
+					if($network !== null && $window !== null){ $network->count($window, PulseNetwork::DECODE_FAILED); }
+					$this->recordNetworkSecurityEvent("packet.malformed", "reject_batch", $packetId);
+					$this->logger->logException($e);
 					throw PacketHandlingException::wrap($e);
 				}
 				if($network !== null && $window !== null){ $network->count($window, PulseNetwork::DECODED); }
@@ -1611,6 +1621,7 @@ class NetworkSession{
 		$this->clientDimension = ($this->player ?? throw new AssumptionFailedError("Player should exist"))->getWorld()->getDimension()->networkId;
 		$this->setHandler(new PreSpawnPacketHandler($this->server, $this->player, $this, $this->invManager));
 		$this->player->setNoClientPredictions(); //TODO: HACK: fix client-side falling pre-spawn
+		$this->spawnDeadline = time() + self::SPAWN_TIMEOUT_SECONDS;
 
 		$this->logger->debug("Waiting for chunk radius request");
 	}
@@ -1627,6 +1638,7 @@ class NetworkSession{
 
 	private function onClientSpawnResponse() : void{
 		$this->logger->debug("Received spawn response, entering in-game phase");
+		$this->spawnDeadline = PHP_INT_MAX;
 		$this->player->setNoClientPredictions(false); //TODO: HACK: we set this during the spawn sequence to prevent the client sending junk movements
 		$this->player->doFirstSpawn();
 		$this->forceAsyncCompression = false;
@@ -2164,6 +2176,10 @@ class NetworkSession{
 				$this->disconnectWithError(KnownTranslationFactory::quark_disconnect_error_loginTimeout());
 			}
 
+			return;
+		}
+		if($this->spawnDeadline !== PHP_INT_MAX && time() >= $this->spawnDeadline){
+			$this->disconnectWithError(KnownTranslationFactory::quark_disconnect_error_loginTimeout());
 			return;
 		}
 

@@ -133,6 +133,7 @@ final class EncodeLimitsTest extends TestCase{
 		yield "animation count" => [self::skinData($small, array_fill(0, 33, new SkinAnimation($small, 0, 1.0, 0)))];
 		yield "animation type" => [self::skinData($small, [new SkinAnimation($small, 0x1_0000_0000, 1.0, 0)])];
 		yield "negative expression" => [self::skinData($small, [new SkinAnimation($small, 0, 1.0, -1)])];
+		yield "geometry size" => [new SkinData("id", '{"geometry":{"default":"g"}}', new SkinImage(64, 64, str_repeat("\x00", 64 * 64 * 4)), [], null, '"' . str_repeat("x", 3 * 1024 * 1024 / 4 * 3 - 1) . '"')];
 	}
 
 	/**
@@ -141,6 +142,13 @@ final class EncodeLimitsTest extends TestCase{
 	public function testSkinLimits(SkinData $data) : void{
 		$this->expectException(InvalidSkinException::class);
 		(new LegacySkinAdapter())->fromSkinData($data);
+	}
+
+	public function testSkinGeometryAcceptsPlainAndCommentedJson() : void{
+		$image = str_repeat("\x00", 64 * 64 * 4);
+		self::assertSame('{"a":[1,2]}', (new Skin("id", $image, "", "g", "{\n\t\"a\": [1, 2]\n}"))->getGeometryData());
+		self::assertSame('{"a":[1,2]}', (new Skin("id", $image, "", "g", "{\n//comment\n\"a\": [1, 2]}"))->getGeometryData());
+		self::assertSame("null", (new Skin("id", $image, "", "g", "null"))->getGeometryData());
 	}
 
 	public function testInfiniteSkinGeometryIsInvalid() : void{

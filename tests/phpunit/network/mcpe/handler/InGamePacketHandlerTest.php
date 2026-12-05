@@ -25,15 +25,22 @@ namespace quark\network\mcpe\handler;
 
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
+use pmmp\encoding\ByteBufferReader;
 use pmmp\encoding\ByteBufferWriter;
 use pmmp\encoding\VarInt;
 use pocketmine\nbt\tag\CompoundTag;
 use pocketmine\network\mcpe\protocol\BlockActorDataPacket;
 use pocketmine\network\mcpe\protocol\BookEditPacket;
+use pocketmine\network\mcpe\protocol\DataPacket;
+use pocketmine\network\mcpe\protocol\InteractPacket;
+use pocketmine\network\mcpe\protocol\InventoryTransactionPacket;
 use pocketmine\network\mcpe\protocol\ItemStackRequestPacket;
+use pocketmine\network\mcpe\protocol\PacketHandlerInterface;
 use pocketmine\network\mcpe\protocol\PlayerAuthInputPacket;
+use pocketmine\network\mcpe\protocol\PlayerSkinPacket;
 use pocketmine\network\mcpe\protocol\serializer\BitSet;
 use pocketmine\network\mcpe\protocol\ServerboundCursorItemDragPacket;
+use pocketmine\network\mcpe\protocol\ServerboundPacket;
 use pocketmine\network\mcpe\protocol\types\BlockPosition;
 use pocketmine\network\mcpe\protocol\types\CacheableNbt;
 use pocketmine\network\mcpe\protocol\types\InputMode;
@@ -51,16 +58,22 @@ use pocketmine\network\mcpe\protocol\types\PlayerAction;
 use pocketmine\network\mcpe\protocol\types\PlayerAuthInputFlags;
 use pocketmine\network\mcpe\protocol\types\PlayerBlockAction;
 use pocketmine\network\mcpe\protocol\types\PlayMode;
+use pocketmine\network\mcpe\protocol\types\skin\SkinData;
+use pocketmine\network\mcpe\protocol\types\skin\SkinImage;
 use pocketmine\utils\Limits;
 use quark\block\inventory\window\BlockInventoryWindow;
 use quark\entity\Entity;
 use quark\entity\Location;
+use quark\entity\Skin;
 use quark\inventory\SimpleInventory;
 use quark\item\VanillaItems;
 use quark\item\WritableBookBase;
 use quark\math\Facing;
 use quark\math\Vector2;
 use quark\math\Vector3;
+use quark\network\FilterNoisyPacketException;
+use quark\network\mcpe\convert\SkinAdapter;
+use quark\network\mcpe\convert\TypeConverter;
 use quark\network\mcpe\InventoryManager;
 use quark\network\mcpe\NetworkSession;
 use quark\network\mcpe\protocol\EncodedPacket;
@@ -69,6 +82,7 @@ use quark\player\Player;
 use quark\pulse\internal\PulseZones;
 use quark\pulse\Pulse;
 use quark\world\World;
+use Ramsey\Uuid\Uuid;
 use function array_fill;
 use function count;
 use function pack;
@@ -299,6 +313,146 @@ final class InGamePacketHandlerTest extends TestCase{
 			$player->expects($usable ? self::never() : self::once())->method("removeCurrentWindow");
 
 			$this->handlerFor($player)->handleItemStackRequest(ItemStackRequestPacket::create([new ItemStackRequest(1, [], [], 0)]));
+		}
+	}
+
+	private static function blockClick(int $actionType = UseItemTransactionData::ACTION_CLICK_BLOCK) : UseItemTransactionData{
+		$zero = new Vector3(0, 0, 0);
+		return UseItemTransactionData::new(
+			[], $actionType, TriggerType::PLAYER_INPUT,
+			new BlockPosition(1, 2, 3), Facing::UP, 0, HandSlot::MAINHAND, ItemStackWrapper::legacy(ItemStack::null()), $zero, $zero, 0, PredictedResult::FAILURE, 0
+		);
+	}
+
+	/**
+	 * @return InventoryManager&MockObject
+	 */
+	private function predictionTracker(int $expectedSyncs, \stdClass $state) : InventoryManager{
+		$state->requestId = -1;
+		$inventoryManager = $this->createMock(InventoryManager::class);
+		$inventoryManager->expects(self::exactly($expectedSyncs))->method("syncMismatchedPredictedSlotChanges");
+		$inventoryManager->method("setCurrentItemStackRequestId")->willReturnCallback(function(?int $id) use ($state) : void{
+			$state->requestId = $id;
+		});
+		return $inventoryManager;
+	}
+
+	public function testSpamClickTransactionsClearTheirPredictions() : void{
+		$player = $this->player();
+		$player->method("getLocation")->willReturn(new Location(0, 0, 0, null, 0, 0));
+		$player->expects(self::once())->method("interactBlock");
+		$state = new \stdClass();
+		$handler = new InGamePacketHandler($player, $this->createMock(NetworkSession::class), $this->predictionTracker(2, $state));
+
+		$packet = InventoryTransactionPacket::create(5, null, self::blockClick());
+		self::assertTrue($handler->handleInventoryTransaction($packet));
+		self::assertNull($state->requestId);
+		try{
+			$handler->handleInventoryTransaction($packet);
+			self::fail("Spam click was not filtered");
+		}catch(FilterNoisyPacketException){
+		}
+		self::assertNull($state->requestId);
+	}
+
+	public function testUnhandledAuthInputTransactionsClearTheirPredictions() : void{
+		$state = new \stdClass();
+		$handler = new InGamePacketHandler($this->player(), $this->createMock(NetworkSession::class), $this->predictionTracker(1, $state));
+		self::assertFalse($handler->handlePlayerAuthInput(self::authInput(itemInteraction: new ItemInteractionData(5, null, self::blockClick(99)))));
+		self::assertNull($state->requestId);
+	}
+
+	public function testOpeningTheInventoryClosesAWindowLeftOpen() : void{
+		$window = $this->createMock(BlockInventoryWindow::class);
+		//windows before and after the close: none open, one left open, one a plugin reopens from the close event
+		foreach([[null], [$window, null], [$window, $this->createMock(BlockInventoryWindow::class)]] as $windows){
+			$player = $this->player();
+			$player->method("getCurrentWindow")->willReturnOnConsecutiveCalls(...$windows);
+			$player->expects(count($windows) > 1 ? self::once() : self::never())->method("removeCurrentWindow");
+			$world = $this->createMock(World::class);
+			$world->method("getEntity")->willReturn($player);
+			$player->method("getWorld")->willReturn($world);
+			$inventoryManager = $this->createMock(InventoryManager::class);
+			$inventoryManager->expects(($windows[1] ?? null) === null ? self::once() : self::never())->method("onClientOpenMainInventory");
+			$handler = new InGamePacketHandler($player, $this->createMock(NetworkSession::class), $inventoryManager);
+			$packet = new InteractPacket();
+			$packet->action = InteractPacket::ACTION_OPEN_INVENTORY;
+			$packet->targetActorRuntimeId = 1;
+			self::assertTrue($handler->handleInteract($packet));
+		}
+	}
+
+	public function testItemStackRequestPredictionsDoNotOutliveTheirAuthInput() : void{
+		$inventoryManager = $this->createMock(InventoryManager::class);
+		$inventoryManager->expects(self::once())->method("syncMismatchedPredictedSlotChanges");
+		$player = $this->player();
+		$handler = new InGamePacketHandler($player, $this->createMock(NetworkSession::class), $inventoryManager);
+		$handler->handlePlayerAuthInput(PlayerAuthInputPacket::create(
+			new Vector3(0, 0, 0), 0.0, 0.0, 0.0, 0.0, 0.0, new BitSet(PlayerAuthInputFlags::NUMBER_OF_FLAGS), InputMode::MOUSE_KEYBOARD, PlayMode::NORMAL, InteractionMode::TOUCH,
+			new Vector2(0, 0), 0, new Vector3(0, 0, 0), null, new ItemStackRequest(1, [], [], 0), null, null, 0.0, 0.0, new Vector3(0, 0, 0), new Vector2(0, 0)
+		));
+	}
+
+	public function testRejectsNonFiniteClickPositions() : void{
+		$player = $this->player();
+		$player->expects(self::never())->method("interactBlock");
+		$zero = new Vector3(0, 0, 0);
+		$click = UseItemTransactionData::new(
+			[], UseItemTransactionData::ACTION_CLICK_BLOCK, TriggerType::PLAYER_INPUT,
+			new BlockPosition(1, 2, 3), Facing::UP, 0, HandSlot::MAINHAND, ItemStackWrapper::legacy(ItemStack::null()), $zero, new Vector3(NAN, 0, 0), 0, PredictedResult::FAILURE, 0
+		);
+		$this->expectException(PacketHandlingException::class);
+		$this->handlerFor($player)->handleInventoryTransaction(InventoryTransactionPacket::create(0, null, $click));
+	}
+
+	public function testSkinChangesAreThrottled() : void{
+		$adapter = $this->createMock(SkinAdapter::class);
+		$adapter->method("fromSkinData")->willReturn(new Skin("id", str_repeat("\x00", 64 * 64 * 4)));
+		$typeConverter = $this->createMock(TypeConverter::class);
+		$typeConverter->method("getSkinAdapter")->willReturn($adapter);
+		$session = $this->createMock(NetworkSession::class);
+		$session->method("getTypeConverter")->willReturn($typeConverter);
+		$session->method("getLogger")->willReturn(new \PrefixedLogger($this->createMock(\Logger::class), "test"));
+		$player = $this->player();
+		$player->expects(self::once())->method("changeSkin")->willReturn(true);
+		$handler = new InGamePacketHandler($player, $session, $this->createMock(InventoryManager::class));
+
+		$image = new SkinImage(64, 64, str_repeat("\x00", 64 * 64 * 4));
+		foreach(["a", "b"] as $fullSkinId){
+			$skin = new SkinData("id", "{}", $image, fullSkinId: $fullSkinId);
+			self::assertTrue($handler->handlePlayerSkin(PlayerSkinPacket::create(Uuid::uuid4(), "", "", $skin)));
+		}
+	}
+
+	/**
+	 * @return \Generator<string, array{\Throwable}>
+	 */
+	public static function unexpectedDecodeErrorProvider() : \Generator{
+		yield "type error" => [new \TypeError("bad type")];
+		yield "arithmetic" => [new \DivisionByZeroError("bad divisor")];
+		yield "runtime" => [new \UnexpectedValueException("bad value")];
+	}
+
+	/**
+	 * @dataProvider unexpectedDecodeErrorProvider
+	 */
+	public function testUnexpectedDecodeErrorsOnlyRejectThePacket(\Throwable $error) : void{
+		$packet = new class($error) extends DataPacket implements ServerboundPacket{
+			public function __construct(private \Throwable $error){}
+
+			protected function decodePayload(ByteBufferReader $in) : void{ throw $this->error; }
+
+			protected function encodePayload(ByteBufferWriter $out) : void{}
+
+			public function handle(PacketHandlerInterface $handler) : bool{ return true; }
+		};
+		$session = $this->session(self::handler());
+		new \ReflectionProperty(NetworkSession::class, "handlerActions")->setValue($session, [$packet::class => PacketHandlerAction::HANDLED]);
+		try{
+			new \ReflectionMethod(NetworkSession::class, "handlePacket")->invoke($session, $packet, 0, "\x00", null, null, false);
+			self::fail("Packet accepted");
+		}catch(PacketHandlingException $e){
+			self::assertSame($error, $e->getPrevious());
 		}
 	}
 

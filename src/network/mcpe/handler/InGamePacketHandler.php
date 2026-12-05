@@ -111,6 +111,7 @@ use function array_values;
 use function count;
 use function fmod;
 use function get_debug_type;
+use function hrtime;
 use function implode;
 use function in_array;
 use function is_finite;
@@ -153,6 +154,8 @@ class InGamePacketHandler extends PacketHandler{
 	//one auth input carries up to 100 block actions, and each failed one resyncs up to 12 blocks
 	private const MAX_BLOCK_SYNCS_PER_PACKET = 128;
 
+	private const MIN_SKIN_CHANGE_INTERVAL_NS = 1_000_000_000;
+
 	protected float $lastRightClickTime = 0.0;
 	protected ?UseItemTransactionData $lastRightClickData = null;
 
@@ -169,6 +172,7 @@ class InGamePacketHandler extends PacketHandler{
 	private ?array $pendingBlockSyncs = null;
 
 	protected ?string $lastRequestedFullSkinId = null;
+	private int $nextSkinChangeNs = 0;
 
 	public function __construct(
 		private Player $player,
@@ -316,14 +320,13 @@ class InGamePacketHandler extends PacketHandler{
 					if(!$this->handleUseItemTransaction($useItemTransaction->getTransactionData())){
 						$packetHandled = false;
 						$this->session->getLogger()->debug("Unhandled transaction in PlayerAuthInputPacket (type " . $useItemTransaction->getTransactionData()->getActionType() . ")");
-					}else{
-						$this->inventoryManager->syncMismatchedPredictedSlotChanges();
 					}
 				}catch(FilterNoisyPacketException){
-					//only the spam click is dropped; this packet's item stack request and block actions still need handling.
-					//Its predictions must not linger, or a later real change to those slots would be taken as already predicted.
-					$this->inventoryManager->syncMismatchedPredictedSlotChanges();
+					//only the spam click is dropped; this packet's item stack request and block actions still need handling
 				}finally{
+					//predictions must never outlive their packet, however it went, or a later real change to those slots
+					//would be taken as already predicted
+					$this->inventoryManager->syncMismatchedPredictedSlotChanges();
 					$this->inventoryManager->setCurrentItemStackRequestId(null);
 				}
 			}
@@ -338,6 +341,11 @@ class InGamePacketHandler extends PacketHandler{
 					$packetHandled = false;
 					$this->session->getLogger()->debug("Unhandled player block action at offset $k in PlayerAuthInputPacket");
 				}
+			}
+			if($itemStackRequest !== null){
+				//a request that made no transaction (such as a mine block durability prediction) leaves its
+				//predictions to be checked once this packet's block actions have run
+				$this->inventoryManager->syncMismatchedPredictedSlotChanges();
 			}
 			$blockSyncs = $this->pendingBlockSyncs;
 		}finally{
@@ -380,20 +388,27 @@ class InGamePacketHandler extends PacketHandler{
 		$this->inventoryManager->setCurrentItemStackRequestId($packet->requestId);
 		$this->inventoryManager->addRawPredictedSlotChanges($packet->trData->getActions());
 
-		if($this->session->isChangingDimension()){
-			$this->inventoryManager->requestSyncAll();
-		}elseif($packet->trData instanceof NormalTransactionData){
-			$result = $this->handleNormalTransaction($packet->trData, $packet->requestId);
-		}elseif($packet->trData instanceof MismatchTransactionData){
-			$this->session->getLogger()->debug("Mismatch transaction received");
-			$this->inventoryManager->requestSyncAll();
-			$result = true;
-		}elseif($packet->trData instanceof UseItemTransactionData){
-			$result = $this->handleUseItemTransaction($packet->trData);
-		}elseif($packet->trData instanceof UseItemOnEntityTransactionData){
-			$result = $this->handleUseItemOnEntityTransaction($packet->trData);
-		}elseif($packet->trData instanceof ReleaseItemTransactionData){
-			$result = $this->handleReleaseItemTransaction($packet->trData);
+		try{
+			if($this->session->isChangingDimension()){
+				$this->inventoryManager->requestSyncAll();
+			}elseif($packet->trData instanceof NormalTransactionData){
+				$result = $this->handleNormalTransaction($packet->trData, $packet->requestId);
+			}elseif($packet->trData instanceof MismatchTransactionData){
+				$this->session->getLogger()->debug("Mismatch transaction received");
+				$this->inventoryManager->requestSyncAll();
+				$result = true;
+			}elseif($packet->trData instanceof UseItemTransactionData){
+				$result = $this->handleUseItemTransaction($packet->trData);
+			}elseif($packet->trData instanceof UseItemOnEntityTransactionData){
+				$result = $this->handleUseItemOnEntityTransaction($packet->trData);
+			}elseif($packet->trData instanceof ReleaseItemTransactionData){
+				$result = $this->handleReleaseItemTransaction($packet->trData);
+			}
+		}catch(\Throwable $e){
+			//a filtered spam click lands here too; its predictions must not outlive the packet either
+			$this->inventoryManager->syncMismatchedPredictedSlotChanges();
+			$this->inventoryManager->setCurrentItemStackRequestId(null);
+			throw $e;
 		}
 
 		$this->inventoryManager->syncMismatchedPredictedSlotChanges();
@@ -545,6 +560,7 @@ class InGamePacketHandler extends PacketHandler{
 				//TODO: end hack for client spam bug
 
 				self::validateFacing($data->getFace());
+				self::validateClickPosition($clickPos);
 
 				$blockPos = $data->getBlockPosition();
 				$vBlockPos = new Vector3($blockPos->getX(), $blockPos->getY(), $blockPos->getZ());
@@ -593,6 +609,15 @@ class InGamePacketHandler extends PacketHandler{
 	}
 
 	/**
+	 * @throws PacketHandlingException
+	 */
+	private static function validateClickPosition(Vector3 $clickPos) : void{
+		if(!is_finite($clickPos->x) || !is_finite($clickPos->y) || !is_finite($clickPos->z)){
+			throw new PacketHandlingException("Click position must be finite");
+		}
+	}
+
+	/**
 	 * Syncs blocks nearby to ensure that the client and server agree on the world's blocks after a block interaction.
 	 */
 	private function syncBlocksNearby(Vector3 $blockPos, ?int $face) : void{
@@ -636,6 +661,7 @@ class InGamePacketHandler extends PacketHandler{
 			return false;
 		}
 
+		self::validateClickPosition($data->getClickPosition());
 		$this->player->selectHotbarSlot($data->getHotbarSlot());
 
 		switch($data->getActionType()){
@@ -743,6 +769,14 @@ class InGamePacketHandler extends PacketHandler{
 			return false;
 		}
 		if($packet->action === InteractPacket::ACTION_OPEN_INVENTORY && $target === $this->player){
+			//the client can't have another window open; one left on the player would outlive the manager's tracking
+			if($this->player->getCurrentWindow() !== null){
+				$this->player->removeCurrentWindow();
+				if($this->player->getCurrentWindow() !== null){
+					//a plugin reopened a window from the close event; opening ours would cancel it
+					return true;
+				}
+			}
 			$this->inventoryManager->onClientOpenMainInventory();
 			return true;
 		}
@@ -935,6 +969,14 @@ class InGamePacketHandler extends PacketHandler{
 	}
 
 	public function handlePlayerSkin(PlayerSkinPacket $packet) : bool{
+		$now = hrtime(true);
+		if($now < $this->nextSkinChangeNs){
+			//skins are costly to validate and are sent to every viewer
+			$this->session->getLogger()->debug("Refused skin change request, too soon after the previous one");
+			return true;
+		}
+		$this->nextSkinChangeNs = $now + self::MIN_SKIN_CHANGE_INTERVAL_NS;
+
 		if($packet->skin->getFullSkinId() === $this->lastRequestedFullSkinId){
 			//TODO: HACK! In 1.19.60, the client sends its skin back to us if we sent it a skin different from the one
 			//it's using. We need to prevent this from causing a feedback loop.

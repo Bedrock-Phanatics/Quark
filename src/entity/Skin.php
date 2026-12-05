@@ -27,8 +27,11 @@ use Ahc\Json\Comment as CommentedJsonDecoder;
 use pocketmine\utils\Limits;
 use function implode;
 use function in_array;
+use function json_decode;
 use function json_encode;
+use function json_last_error;
 use function strlen;
+use const JSON_ERROR_NONE;
 use const JSON_THROW_ON_ERROR;
 
 final class Skin{
@@ -68,7 +71,11 @@ final class Skin{
 
 		if($geometryData !== ""){
 			try{
-				$decodedGeometry = (new CommentedJsonDecoder())->decode($geometryData);
+				//stripping comments is slow on large inputs, so only do it when the data isn't plain JSON already
+				$decodedGeometry = json_decode($geometryData);
+				if($decodedGeometry === null && json_last_error() !== JSON_ERROR_NONE){
+					$decodedGeometry = (new CommentedJsonDecoder())->decode($geometryData);
+				}
 			}catch(\RuntimeException $e){
 				throw new InvalidSkinException("Invalid geometry data: " . $e->getMessage(), 0, $e);
 			}

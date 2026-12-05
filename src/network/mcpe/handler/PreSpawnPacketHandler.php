@@ -55,6 +55,8 @@ use function sprintf;
 #[SilentDiscard(PlayerAuthInputPacket::class, comment: "Spammed after StartGame even though player has no controls")]
 #[SilentDiscard(ServerboundLoadingScreenPacket::class, "Not needed")]
 class PreSpawnPacketHandler extends PacketHandler{
+	private bool $chunksRequested = false;
+
 	public function __construct(
 		private Server $server,
 		private Player $player,
@@ -176,8 +178,12 @@ class PreSpawnPacketHandler extends PacketHandler{
 
 	public function handleRequestChunkRadius(RequestChunkRadiusPacket $packet) : bool{
 		$this->player->setViewDistance($packet->radius);
-		//spawn chunks are what the client waits for, so they are requested now rather than on the next tick
-		$this->player->doChunkRequests();
+		//spawn chunks are what the client waits for, so they are requested now rather than on the next tick; repeats
+		//wait for the tick like they do in game, so a burst of radius changes can't reorder chunks for each one
+		if(!$this->chunksRequested){
+			$this->chunksRequested = true;
+			$this->player->doChunkRequests();
+		}
 
 		return true;
 	}
