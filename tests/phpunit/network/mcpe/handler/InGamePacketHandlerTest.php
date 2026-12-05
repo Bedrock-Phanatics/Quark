@@ -141,10 +141,10 @@ final class InGamePacketHandlerTest extends TestCase{
 	 * @return \Generator<string, array{string, string}>
 	 */
 	public static function invalidAuthInputProvider() : \Generator{
-		yield "negative flag" => [self::authInputBytes(self::flagList(-1)), "Index out of bounds"];
-		yield "unknown flag" => [self::authInputBytes(self::flagList(PlayerAuthInputFlags::NUMBER_OF_FLAGS)), "Index out of bounds"];
+		yield "negative flag" => [self::authInputBytes(self::flagList(-1)), "Input flag -1 is out of range"];
+		yield "unknown flag" => [self::authInputBytes(self::flagList(PlayerAuthInputFlags::NUMBER_OF_FLAGS)), "is out of range"];
 		yield "duplicate flag" => [self::authInputBytes(self::flagList(3, 3)), "Duplicate input flag 3"];
-		yield "more flags than exist" => [self::authInputBytes(self::flagList(...[...range(0, PlayerAuthInputFlags::NUMBER_OF_FLAGS - 1), 0])), "Duplicate input flag 0"];
+		yield "more flags than exist" => [self::authInputBytes(self::flagList(...[...range(0, PlayerAuthInputFlags::NUMBER_OF_FLAGS - 1), 0])), "Too many list entries"];
 		$message = "Vehicle rotation and actor unique ID must both be present or both be absent";
 		yield "vehicle rotation alone" => [self::authInputBytes(self::flagList(), "\x01" . pack("g2", 0.0, 0.0) . "\x00"), $message];
 		yield "vehicle id alone" => [self::authInputBytes(self::flagList(), "\x00\x01\x0a"), $message];

@@ -149,12 +149,12 @@
             "source": {
                 "type": "git",
                 "url": "https://github.com/Bedrock-Phanatics/BedrockProtocol.git",
-                "reference": "46d093b84cdfaf4605167e9e9d493421811bec8a"
+                "reference": "e6914b2ea4417a80c06e4fae3f4070f0de9800ce"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/Bedrock-Phanatics/BedrockProtocol/zipball/46d093b84cdfaf4605167e9e9d493421811bec8a",
-                "reference": "46d093b84cdfaf4605167e9e9d493421811bec8a",
+                "url": "https://api.github.com/repos/Bedrock-Phanatics/BedrockProtocol/zipball/e6914b2ea4417a80c06e4fae3f4070f0de9800ce",
+                "reference": "e6914b2ea4417a80c06e4fae3f4070f0de9800ce",
                 "shasum": ""
             },
             "require": {
@@ -195,7 +195,7 @@
             "support": {
                 "source": "https://github.com/Bedrock-Phanatics/BedrockProtocol/tree/ext-qmath"
             },
-            "time": "2026-11-08T20:13:12+00:00"
+            "time": "2026-12-05T22:19:34+00:00"
         },
         {
             "name": "axolotl-pm/xoroshiro128pp",

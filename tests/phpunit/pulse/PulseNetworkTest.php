@@ -330,7 +330,7 @@ final class PulseNetworkTest extends TestCase{
 		$this->inGame($session, PlayerAuthInputPacket::class);
 		$capture = Pulse::start();
 		Pulse::beginTick();
-		//more flags than exist must repeat one or name one out of range, and a count the payload cannot hold is truncated
+		//more flags than exist, or a count the payload cannot hold, is refused before any flag is read
 		foreach([$this->authInputPacket(range(0, PlayerAuthInputFlags::NUMBER_OF_FLAGS)), $this->authInputPrefix(1000000), $this->authInputPrefix(0xffffffff)] as $buffer){
 			try{ $session->handleDataPacket($buffer); self::fail("Oversized flag list accepted"); }catch(PacketHandlingException){}
 		}
@@ -344,8 +344,8 @@ final class PulseNetworkTest extends TestCase{
 		Pulse::stop();
 		$data = $this->network($capture);
 		self::assertSame(["packet.malformed", "packet.malformed", "packet.malformed", "packet.size"], array_column($data["events"], 4));
-		self::assertSame([null, null, null, strlen($full)], array_column($data["events"], 5));
-		self::assertSame([null, null, null, 128 * 1024], array_column($data["events"], 6));
+		self::assertSame([PlayerAuthInputFlags::NUMBER_OF_FLAGS + 1, 1000000, 0xffffffff, strlen($full)], array_column($data["events"], 5));
+		self::assertSame([PlayerAuthInputFlags::NUMBER_OF_FLAGS, PlayerAuthInputFlags::NUMBER_OF_FLAGS, PlayerAuthInputFlags::NUMBER_OF_FLAGS, 128 * 1024], array_column($data["events"], 6));
 		self::assertSame(array_fill(0, 4, PlayerAuthInputPacket::NETWORK_ID), array_column($data["events"], 3));
 		self::assertSame(array_fill(0, 4, 1), array_column($data["events"], 1));
 		self::assertSame([4, 0, 3], [$data["windows"][0][3], $data["windows"][0][6], $data["windows"][0][7]]);
@@ -362,7 +362,7 @@ final class PulseNetworkTest extends TestCase{
 		$capture = Pulse::start();
 		Pulse::beginTick();
 		try{ $session->handleDataPacket($tooMany); self::fail("Oversized collection accepted"); }catch(PacketHandlingException){}
-		//a declared count the payload cannot hold fails inside the decoder
+		//a declared count over the decoder's cap fails before any entry is read
 		foreach([101, 100000, 0xffffffff] as $count){
 			try{ $session->handleDataPacket($this->itemStackPrefix($count)); self::fail("Oversized collection accepted"); }catch(PacketHandlingException){}
 		}
@@ -377,8 +377,8 @@ final class PulseNetworkTest extends TestCase{
 		Pulse::stop();
 		$data = $this->network($capture);
 		self::assertSame(["packet.handler_validation", "packet.malformed", "packet.malformed", "packet.malformed", "packet.size"], array_column($data["events"], 4));
-		self::assertSame([InGamePacketHandler::MAX_ITEM_STACK_REQUESTS + 1, null, null, null, strlen($full)], array_column($data["events"], 5));
-		self::assertSame([InGamePacketHandler::MAX_ITEM_STACK_REQUESTS, null, null, null, 256 * 1024], array_column($data["events"], 6));
+		self::assertSame([InGamePacketHandler::MAX_ITEM_STACK_REQUESTS + 1, 101, 100000, 0xffffffff, strlen($full)], array_column($data["events"], 5));
+		self::assertSame([InGamePacketHandler::MAX_ITEM_STACK_REQUESTS, 100, 100, 100, 256 * 1024], array_column($data["events"], 6));
 		self::assertSame(array_fill(0, 5, "reject_batch"), array_column($data["events"], 7));
 		self::assertSame(array_fill(0, 5, 1), array_column($data["events"], 1));
 		self::assertSame([5, 1, 3], [$data["windows"][0][3], $data["windows"][0][6], $data["windows"][0][7]]);
