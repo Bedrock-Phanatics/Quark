@@ -164,6 +164,8 @@ class NetworkSession{
 	private const int INCOMING_PACKET_BATCH_HARD_LIMIT = 300;
 	//how long a client may stay on a dimension loading screen after it was told to spawn
 	private const int DIMENSION_CHANGE_TIMEOUT_TICKS = 600;
+	private const int STACK_PING_INTERVAL_TICKS = 100;
+	private const int STACK_PING_TIMEOUT_NS = 5_000_000_000;
 
 	private const int PLAYER_LIST_ENTRIES_PER_PACKET = 100;
 	/**
@@ -173,6 +175,7 @@ class NetworkSession{
 	private const array MAX_PACKET_BYTES = [
 		ProtocolInfo::CLIENT_CAMERA_AIM_ASSIST_PACKET => 512,
 		ProtocolInfo::NPC_REQUEST_PACKET => 2048,
+		ProtocolInfo::NETWORK_STACK_LATENCY_PACKET => 14, // up to 5 header bytes, 8 timestamp bytes, 1 flag
 		ProtocolInfo::BLOCK_ACTOR_DATA_PACKET => 16 * 1024,
 		ProtocolInfo::PLAYER_AUTH_INPUT_PACKET => 128 * 1024,
 		ProtocolInfo::ITEM_STACK_REQUEST_PACKET => 256 * 1024,
@@ -470,16 +473,18 @@ class NetworkSession{
 	}
 
 	private function sendStackPingProbe(int $tick) : void{
-		$this->nextStackPingTick = $tick + 100;
-		$timestamp = random_int(1, 0xffffffff) * 1000;
+		$this->nextStackPingTick = $tick + self::STACK_PING_INTERVAL_TICKS;
+		$this->stackPingTimestamp = random_int(1, 0xffffffff) * 1000;
 		$this->stackPingSentAt = hrtime(true);
-		$this->stackPingTimestamp = $this->sendDataPacket(NetworkStackLatencyPacket::request($timestamp)) ? $timestamp : null;
+		if(!$this->sendDataPacket(NetworkStackLatencyPacket::request($this->stackPingTimestamp))){
+			$this->stackPingTimestamp = null;
+		}
 	}
 
 	/** @internal */
 	public function handleStackPingResponse(NetworkStackLatencyPacket $packet) : void{
 		$timestamp = $this->stackPingTimestamp;
-		if($timestamp === null || $packet->needResponse){
+		if($timestamp === null || $packet->needResponse || $packet->senderSubId !== 0 || $packet->recipientSubId !== 0){
 			return;
 		}
 		// Some clients divide the timestamp by 1000 before echoing it.
@@ -489,7 +494,7 @@ class NetworkSession{
 
 		$this->stackPingTimestamp = null;
 		$elapsed = hrtime(true) - $this->stackPingSentAt;
-		if($elapsed < 5_000_000_000){
+		if($elapsed < self::STACK_PING_TIMEOUT_NS){
 			$this->updatePing(intdiv($elapsed, 1_000_000));
 		}
 	}
@@ -500,6 +505,10 @@ class NetworkSession{
 
 	public function setHandler(?PacketHandler $handler) : void{
 		if($this->connected){ //TODO: this is fine since we can't handle anything from a disconnected session, but it might produce surprises in some cases
+			if(!$handler instanceof InGamePacketHandler){
+				$this->stackPingTimestamp = null;
+			}
+
 			$this->connectionPhase = match(true){
 				$handler instanceof SessionStartPacketHandler => "session_start",
 				$handler instanceof LoginPacketHandler => "login",
@@ -773,6 +782,13 @@ class NetworkSession{
 
 		try{
 			$handlerAction = $this->handlerActions[$packet::class] ?? PacketHandlerAction::DISCARD_WITH_DEBUG;
+			if($packetId === ProtocolInfo::NETWORK_STACK_LATENCY_PACKET &&
+				$this->stackPingTimestamp === null &&
+				$this->handler !== null &&
+				$this->handler::class === InGamePacketHandler::class
+			){
+				$handlerAction = PacketHandlerAction::DISCARD_SILENT;
+			}
 			$hasDecodeHandlers = DataPacketDecodeEvent::hasHandlers();
 			$workToken = $work?->enter($this->pulseSessionId, $this->protocolVersion, $this->connectionPhase, $packetId, Pulse::getNetworkTickId(), $hasDecodeHandlers ? PulseNetworkWork::DECODE_EVENT : ($handlerAction === PacketHandlerAction::HANDLED ? PulseNetworkWork::DECODE : PulseNetworkWork::PACKET_STATE)) ?? 0;
 			if($hasDecodeHandlers){

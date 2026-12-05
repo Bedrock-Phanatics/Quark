@@ -25,6 +25,7 @@ namespace quark\network\mcpe\handler;
 
 use pocketmine\network\mcpe\protocol\ContainerClosePacket;
 use pocketmine\network\mcpe\protocol\DeathInfoPacket;
+use pocketmine\network\mcpe\protocol\NetworkStackLatencyPacket;
 use pocketmine\network\mcpe\protocol\PlayerActionPacket;
 use pocketmine\network\mcpe\protocol\RespawnPacket;
 use pocketmine\network\mcpe\protocol\ServerboundLoadingScreenPacket;
@@ -35,6 +36,7 @@ use quark\network\mcpe\InventoryManager;
 use quark\network\mcpe\NetworkSession;
 use quark\player\Player;
 
+#[SilentDiscard(NetworkStackLatencyPacket::class, comment: "A probe reply may arrive after death")]
 class DeathPacketHandler extends PacketHandler{
 	public function __construct(
 		private Player $player,

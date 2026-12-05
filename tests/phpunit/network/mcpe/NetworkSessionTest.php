@@ -64,6 +64,7 @@ use Ramsey\Uuid\Uuid;
 use Vow\CancelledException;
 use Vow\Deferred;
 use function array_map;
+use function chr;
 use function hrtime;
 use function intdiv;
 use function str_repeat;
@@ -133,34 +134,51 @@ final class NetworkSessionTest extends TestCase{
 		);
 		$handler = new \ReflectionClass(InGamePacketHandler::class)->newInstanceWithoutConstructor();
 		new \ReflectionProperty(InGamePacketHandler::class, "session")->setValue($handler, $session);
+		$session->setHandler($handler);
+		$session->handleDataPacket(chr(ProtocolInfo::NETWORK_STACK_LATENCY_PACKET));
 
 		new \ReflectionMethod(NetworkSession::class, "sendStackPingProbe")->invoke($session, 10);
 		self::assertInstanceOf(NetworkStackLatencyPacket::class, $probe);
 		self::assertTrue($probe->needResponse);
 		$this->set($session, "stackPingSentAt", hrtime(true) - 20_000_000);
-		$probe->handle($handler);
-		NetworkStackLatencyPacket::response(0)->handle($handler);
+		$session->handleDataPacket(EncodedPacket::encode($probe));
+		$session->handleDataPacket(EncodedPacket::encode(NetworkStackLatencyPacket::response(0)));
+		$subclient = NetworkStackLatencyPacket::response($probe->timestamp);
+		$subclient->senderSubId = 1;
+		$session->handleDataPacket(EncodedPacket::encode($subclient));
 		self::assertNull($session->getPing());
 
-		$response = NetworkStackLatencyPacket::response(intdiv($probe->timestamp, 1000));
-		$response->handle($handler);
+		$response = EncodedPacket::encode(NetworkStackLatencyPacket::response(intdiv($probe->timestamp, 1000)));
+		$session->handleDataPacket($response);
 		$ping = $session->getPing();
 		self::assertNotNull($ping);
 		self::assertGreaterThanOrEqual(20, $ping);
 
 		$this->set($session, "stackPingSentAt", hrtime(true) - 1_000_000_000);
-		$response->handle($handler);
+		$session->handleDataPacket($response);
 		self::assertSame($ping, $session->getPing());
 
 		$this->set($session, "stackPingTimestamp", 43_000);
 		$this->set($session, "stackPingSentAt", hrtime(true) - 5_000_000_000);
-		$session->handleStackPingResponse(NetworkStackLatencyPacket::response(43_000));
+		$session->handleDataPacket(EncodedPacket::encode(NetworkStackLatencyPacket::response(43_000)));
 		self::assertSame($ping, $session->getPing());
 
 		$this->set($session, "stackPingTimestamp", 44_000);
 		$this->set($session, "stackPingSentAt", hrtime(true) - 2_000_000_000);
-		$session->handleStackPingResponse(NetworkStackLatencyPacket::response(44_000));
+		$session->handleDataPacket(EncodedPacket::encode(NetworkStackLatencyPacket::response(44_000)));
 		self::assertGreaterThanOrEqual(2000, $session->getPing());
+
+		$ping = $session->getPing();
+		$this->set($session, "stackPingTimestamp", 45_000);
+		$this->set($session, "stackPingSentAt", hrtime(true));
+		$session->setHandler(null);
+		$session->setHandler($handler);
+		$session->handleDataPacket(EncodedPacket::encode(NetworkStackLatencyPacket::response(45_000)));
+		self::assertSame($ping, $session->getPing());
+
+		$this->set($session, "stackPingTimestamp", 46_000);
+		$this->expectException(PacketHandlingException::class);
+		$session->handleDataPacket(EncodedPacket::encode(NetworkStackLatencyPacket::response(46_000)) . str_repeat("\0", 8));
 	}
 
 	/**
