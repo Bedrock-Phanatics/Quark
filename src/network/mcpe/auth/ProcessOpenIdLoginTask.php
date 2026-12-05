@@ -69,6 +69,9 @@ class ProcessOpenIdLoginTask extends AsyncTask{
 		}catch(VerifyLoginException $e){
 			$disconnectMessage = $e->getDisconnectMessage();
 			$this->error = $disconnectMessage instanceof Translatable ? new NonThreadSafeValue($disconnectMessage) : $disconnectMessage;
+		}catch(\Throwable $e){
+			//the login is client input; anything escaping here would take down the worker, and the server with it
+			$this->error = "Failed to verify login: " . $e->getMessage();
 		}
 	}
 

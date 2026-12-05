@@ -113,7 +113,10 @@ final class JwtUtils{
 			throw new JwtException("R and S for a SHA384 signature must each be exactly 48 bytes, but have " . strlen($part) . " bytes");
 		}
 		$part = ltrim($part, "\x00");
-		if(ord($part[0]) >= 128){
+		if($part === ""){
+			//a zero value still needs its one zero byte
+			$part = "\x00";
+		}elseif(ord($part[0]) >= 128){
 			//ASN.1 integers with a leading 1 bit are considered negative - add a leading 0 byte to prevent this
 			//ECDSA signature R and S values are always positive
 			$part = "\x00" . $part;
@@ -183,10 +186,17 @@ final class JwtUtils{
 		$rawSignature = self::b64UrlDecode($signature);
 		$derSignature = $ec ? self::rawSignatureToDer($rawSignature) : $rawSignature;
 
+		$signingKey = self::parseDerPublicKey($signingKeyDer);
+		if($ec && (openssl_pkey_get_details($signingKey)["ec"]["curve_name"] ?? null) !== self::BEDROCK_SIGNING_KEY_CURVE_NAME){
+			//OpenSSL verifies signatures from any curve, but everything trusting a verified key (such as encryption key
+			//derivation) assumes this one
+			throw new JwtException("Signing key must be an EC key on the " . self::BEDROCK_SIGNING_KEY_CURVE_NAME . " curve");
+		}
+
 		$v = openssl_verify(
 			$header . '.' . $body,
 			$derSignature,
-			self::parseDerPublicKey($signingKeyDer),
+			$signingKey,
 			$ec ? self::SIGNATURE_ALGORITHM : OPENSSL_ALGO_SHA256
 		);
 		switch($v){
