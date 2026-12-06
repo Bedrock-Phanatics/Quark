@@ -40,7 +40,7 @@
       "axolotl-pm/bedrock-block-upgrade-schema": "~5.5.0+bedrock-1.26.60",
       "axolotl-pm/bedrock-data": "~6.10.0+bedrock-1.26.60",
       "axolotl-pm/bedrock-item-upgrade-schema": "~1.20.0+bedrock-1.26.60",
-      "axolotl-pm/bedrock-protocol": "dev-ext-qmath",
+      "axolotl-pm/bedrock-protocol": "dev-master",
       "axolotl-pm/xoroshiro128pp": "^0.1.0",
       "netresearch/jsonmapper": "~v6.0.0",
       "pocketmine/binaryutils": "^0.2.1",

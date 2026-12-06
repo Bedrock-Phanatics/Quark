@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "0e066095032c3ff0d173406b6503395e",
+    "content-hash": "017790d8da43888f4fae4220a1197df1",
     "packages": [
         {
             "name": "adhocore/json-comment",
@@ -145,19 +145,20 @@
         },
         {
             "name": "axolotl-pm/bedrock-protocol",
-            "version": "dev-ext-qmath",
+            "version": "dev-master",
             "source": {
                 "type": "git",
                 "url": "https://github.com/Bedrock-Phanatics/BedrockProtocol.git",
-                "reference": "e6914b2ea4417a80c06e4fae3f4070f0de9800ce"
+                "reference": "1d91203821eb64c03d3c373650d6166c85fd4559"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/Bedrock-Phanatics/BedrockProtocol/zipball/e6914b2ea4417a80c06e4fae3f4070f0de9800ce",
-                "reference": "e6914b2ea4417a80c06e4fae3f4070f0de9800ce",
+                "url": "https://api.github.com/repos/Bedrock-Phanatics/BedrockProtocol/zipball/1d91203821eb64c03d3c373650d6166c85fd4559",
+                "reference": "1d91203821eb64c03d3c373650d6166c85fd4559",
                 "shasum": ""
             },
             "require": {
+                "ext-bedwire": "^0.5.0",
                 "ext-encoding": "~1.0.0",
                 "ext-json": "*",
                 "ext-qmath": "^0.3.0",
@@ -172,6 +173,7 @@
                 "phpstan/phpstan-strict-rules": "^2.0.0",
                 "phpunit/phpunit": "^9.5 || ^10.0 || ^11.0"
             },
+            "default-branch": true,
             "type": "library",
             "autoload": {
                 "psr-4": {
@@ -195,7 +197,7 @@
             "support": {
                 "source": "https://github.com/Bedrock-Phanatics/BedrockProtocol/tree/ext-qmath"
             },
-            "time": "2026-12-05T22:19:34+00:00"
+            "time": "2026-12-06T00:00:13+00:00"
         },
         {
             "name": "axolotl-pm/xoroshiro128pp",
