@@ -31,6 +31,7 @@ use pmmp\encoding\VarInt;
 use pocketmine\nbt\tag\CompoundTag;
 use pocketmine\network\mcpe\protocol\BlockActorDataPacket;
 use pocketmine\network\mcpe\protocol\BookEditPacket;
+use pocketmine\network\mcpe\protocol\CommandRequestPacket;
 use pocketmine\network\mcpe\protocol\DataPacket;
 use pocketmine\network\mcpe\protocol\InteractPacket;
 use pocketmine\network\mcpe\protocol\InventoryTransactionPacket;
@@ -41,8 +42,10 @@ use pocketmine\network\mcpe\protocol\PlayerSkinPacket;
 use pocketmine\network\mcpe\protocol\serializer\BitSet;
 use pocketmine\network\mcpe\protocol\ServerboundCursorItemDragPacket;
 use pocketmine\network\mcpe\protocol\ServerboundPacket;
+use pocketmine\network\mcpe\protocol\TextPacket;
 use pocketmine\network\mcpe\protocol\types\BlockPosition;
 use pocketmine\network\mcpe\protocol\types\CacheableNbt;
+use pocketmine\network\mcpe\protocol\types\command\CommandOriginData;
 use pocketmine\network\mcpe\protocol\types\InputMode;
 use pocketmine\network\mcpe\protocol\types\InteractionMode;
 use pocketmine\network\mcpe\protocol\types\inventory\HandSlot;
@@ -421,6 +424,31 @@ final class InGamePacketHandlerTest extends TestCase{
 		foreach(["a", "b"] as $fullSkinId){
 			$skin = new SkinData("id", "{}", $image, fullSkinId: $fullSkinId);
 			self::assertTrue($handler->handlePlayerSkin(PlayerSkinPacket::create(Uuid::uuid4(), "", "", $skin)));
+		}
+	}
+
+	public function testChatAndCommandsShareAFloodBudget() : void{
+		$session = $this->createMock(NetworkSession::class);
+		$session->method("getLogger")->willReturn(new \PrefixedLogger($this->createMock(\Logger::class), "test"));
+		$player = $this->player();
+		$player->expects(self::exactly(20 + 10))->method("chat")->willReturn(true);
+		$handler = new InGamePacketHandler($player, $session, $this->createMock(InventoryManager::class));
+		$text = new TextPacket();
+		$text->type = TextPacket::TYPE_CHAT;
+		$text->message = "hello";
+		$command = CommandRequestPacket::create("/help", new CommandOriginData(), false, "1");
+
+		for($i = 0; $i < 15; ++$i){
+			self::assertTrue($handler->handleText($text));
+			self::assertTrue($handler->handleCommandRequest($command));
+		}
+		//a second later the budget has refilled by ten messages
+		$refill = new \ReflectionProperty(InGamePacketHandler::class, "chatRefillNs");
+		$last = $refill->getValue($handler);
+		self::assertIsInt($last);
+		$refill->setValue($handler, $last - 1_000_000_000);
+		for($i = 0; $i < 15; ++$i){
+			self::assertTrue($handler->handleText($text));
 		}
 	}
 

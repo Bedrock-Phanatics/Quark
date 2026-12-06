@@ -119,6 +119,7 @@ use function json_decode;
 use function max;
 use function mb_strlen;
 use function microtime;
+use function min;
 use function sprintf;
 use function str_starts_with;
 use function strlen;
@@ -156,6 +157,10 @@ class InGamePacketHandler extends PacketHandler{
 
 	private const MIN_SKIN_CHANGE_INTERVAL_NS = 1_000_000_000;
 
+	//each chat message is formatted and sent to every recipient, so a flooding client costs the whole server
+	private const CHAT_BURST = 20;
+	private const CHAT_PER_SECOND = 10;
+
 	protected float $lastRightClickTime = 0.0;
 	protected ?UseItemTransactionData $lastRightClickData = null;
 
@@ -173,6 +178,8 @@ class InGamePacketHandler extends PacketHandler{
 
 	protected ?string $lastRequestedFullSkinId = null;
 	private int $nextSkinChangeNs = 0;
+	private float $chatTokens = self::CHAT_BURST;
+	private int $chatRefillNs = 0;
 
 	public function __construct(
 		private Player $player,
@@ -187,10 +194,24 @@ class InGamePacketHandler extends PacketHandler{
 
 	public function handleText(TextPacket $packet) : bool{
 		if($packet->type === TextPacket::TYPE_CHAT){
-			return $this->player->chat($packet->message);
+			return !$this->takeChatToken() || $this->player->chat($packet->message);
 		}
 
 		return false;
+	}
+
+	private function takeChatToken() : bool{
+		$now = hrtime(true);
+		if($this->chatRefillNs !== 0){
+			$this->chatTokens = min(self::CHAT_BURST, $this->chatTokens + ($now - $this->chatRefillNs) * (self::CHAT_PER_SECOND / 1_000_000_000));
+		}
+		$this->chatRefillNs = $now;
+		if($this->chatTokens < 1){
+			$this->session->getLogger()->debug("Dropped chat message, sent too quickly");
+			return false;
+		}
+		$this->chatTokens -= 1;
+		return true;
 	}
 
 	private function resolveOnOffInputFlags(BitSet $inputFlags, int $startFlag, int $stopFlag) : ?bool{
@@ -962,7 +983,9 @@ class InGamePacketHandler extends PacketHandler{
 
 	public function handleCommandRequest(CommandRequestPacket $packet) : bool{
 		if(str_starts_with($packet->command, '/')){
-			$this->player->chat($packet->command);
+			if($this->takeChatToken()){
+				$this->player->chat($packet->command);
+			}
 			return true;
 		}
 		return false;
