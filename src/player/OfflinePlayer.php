@@ -38,14 +38,11 @@ use quark\inventory\SimpleInventory;
  * saved item can't be loaded.
  */
 class OfflinePlayer implements IPlayer{
-	private const TAG_TRANSACTION_DATA = "QuarkOfflineTransaction";
-
 	private readonly Inventory $inventory;
 	private readonly ArmorInventory $armorInventory;
 	private readonly Inventory $offHandInventory;
 	private readonly Inventory $enderInventory;
 	private bool $inventoriesLoaded = false;
-	private ?CompoundTag $transactionData = null;
 
 	public function __construct(
 		private string $name,
@@ -76,20 +73,6 @@ class OfflinePlayer implements IPlayer{
 
 	public function hasPlayedBefore() : bool{
 		return $this->namedtag !== null;
-	}
-
-	public function getLastKnownXuid() : string{
-		return $this->namedtag?->getString(Player::TAG_LAST_KNOWN_XUID, "") ?? "";
-	}
-
-	/** Data for reconciling an offline update before the next login. */
-	public function getTransactionData() : ?CompoundTag{
-		$data = $this->transactionData ?? $this->namedtag?->getCompoundTag(self::TAG_TRANSACTION_DATA);
-		return $data === null ? null : clone $data;
-	}
-
-	public function setTransactionData(CompoundTag $data) : void{
-		$this->transactionData = clone $data;
 	}
 
 	public function getInventory() : Inventory{
@@ -128,21 +111,16 @@ class OfflinePlayer implements IPlayer{
 	}
 
 	/**
-	 * Returns the saved data with offline changes applied, or null if there are no changes to save.
+	 * Returns the saved data with inventory changes applied, or null if the inventories were never loaded.
 	 *
 	 * @internal
 	 */
 	public function getSaveData() : ?CompoundTag{
-		if($this->namedtag === null || (!$this->inventoriesLoaded && $this->transactionData === null)){
+		if($this->namedtag === null || !$this->inventoriesLoaded){
 			return null;
 		}
 		$nbt = clone $this->namedtag;
-		if($this->inventoriesLoaded){
-			Human::writeInventories($nbt, $this->inventory, $this->armorInventory, $this->offHandInventory, $this->enderInventory);
-		}
-		if($this->transactionData !== null){
-			$nbt->setTag(self::TAG_TRANSACTION_DATA, clone $this->transactionData);
-		}
+		Human::writeInventories($nbt, $this->inventory, $this->armorInventory, $this->offHandInventory, $this->enderInventory);
 		return $nbt;
 	}
 }
