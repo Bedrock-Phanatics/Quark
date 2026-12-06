@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "017790d8da43888f4fae4220a1197df1",
+    "content-hash": "3752906555f4bc4012b34403e56b721c",
     "packages": [
         {
             "name": "adhocore/json-comment",
@@ -2810,7 +2810,7 @@
     "platform": {
         "php": "^8.4",
         "php-64bit": "*",
-        "ext-bedwire": "^0.5.8",
+        "ext-bedwire": "^0.5.10",
         "ext-chunkutils2": "^0.4.1",
         "ext-crypto": "^0.3.1",
         "ext-ctype": "*",

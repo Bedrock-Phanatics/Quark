@@ -103,6 +103,8 @@ final class BedwireTransport implements Transport{
 			//Players share the proxy's source address. The global Bedwire limits still apply.
 			$options["max_negotiations_per_address"] = 0;
 			$options["max_connections_per_address"] = 0;
+			//anyone else is refused at signaling, before a WebRTC negotiation is spent on them
+			$options["trusted_identities_only"] = true;
 		}
 		$bindAddress = $this->server->getIp();
 		if($bindAddress !== "0.0.0.0"){
