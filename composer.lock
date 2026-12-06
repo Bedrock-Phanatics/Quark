@@ -149,12 +149,12 @@
             "source": {
                 "type": "git",
                 "url": "https://github.com/Bedrock-Phanatics/BedrockProtocol.git",
-                "reference": "1d91203821eb64c03d3c373650d6166c85fd4559"
+                "reference": "b10986cbb3b9cbd6a7336b4ec27478e43414e1db"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/Bedrock-Phanatics/BedrockProtocol/zipball/1d91203821eb64c03d3c373650d6166c85fd4559",
-                "reference": "1d91203821eb64c03d3c373650d6166c85fd4559",
+                "url": "https://api.github.com/repos/Bedrock-Phanatics/BedrockProtocol/zipball/b10986cbb3b9cbd6a7336b4ec27478e43414e1db",
+                "reference": "b10986cbb3b9cbd6a7336b4ec27478e43414e1db",
                 "shasum": ""
             },
             "require": {
@@ -195,9 +195,9 @@
             ],
             "description": "An implementation of the Minecraft: Bedrock Edition protocol in PHP",
             "support": {
-                "source": "https://github.com/Bedrock-Phanatics/BedrockProtocol/tree/ext-qmath"
+                "source": "https://github.com/Bedrock-Phanatics/BedrockProtocol/tree/master"
             },
-            "time": "2026-12-06T00:00:13+00:00"
+            "time": "2026-12-06T02:28:48+00:00"
         },
         {
             "name": "axolotl-pm/xoroshiro128pp",
