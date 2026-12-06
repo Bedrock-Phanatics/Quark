@@ -256,6 +256,9 @@ class InGamePacketHandler extends PacketHandler{
 		self::validateAuthInput($packet);
 		if($this->pendingSkin !== null && hrtime(true) >= $this->nextSkinChangeNs){
 			$this->changeSkin($this->pendingSkin);
+			if(!$this->player->isConnected()){ //a skin change plugin may have kicked them
+				return true;
+			}
 		}
 		if($this->session->isChangingDimension()){
 			$this->rejectAuthInputActions($packet);
