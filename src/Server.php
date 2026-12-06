@@ -902,7 +902,7 @@ class Server{
 	 * the data in between and later overwrite the changes.
 	 *
 	 * Resolves with false without saving if the player is online or connecting, has no saved data, or the save is
-	 * cancelled. Nothing is written if $update never reads an inventory. Rejects without saving if the data or one of
+	 * cancelled. Nothing is written if $update neither reads an inventory nor sets transaction data. Rejects if the data or one of
 	 * its items can't be loaded, or if $update throws, and rejects if the save fails.
 	 *
 	 * @phpstan-param \Closure(OfflinePlayer) : void $update
