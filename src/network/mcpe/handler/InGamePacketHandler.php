@@ -178,6 +178,7 @@ class InGamePacketHandler extends PacketHandler{
 
 	protected ?string $lastRequestedFullSkinId = null;
 	private int $nextSkinChangeNs = 0;
+	private ?PlayerSkinPacket $pendingSkin = null;
 	private float $chatTokens = self::CHAT_BURST;
 	private int $chatRefillNs = 0;
 
@@ -253,6 +254,9 @@ class InGamePacketHandler extends PacketHandler{
 
 	public function handlePlayerAuthInput(PlayerAuthInputPacket $packet) : bool{
 		self::validateAuthInput($packet);
+		if($this->pendingSkin !== null && hrtime(true) >= $this->nextSkinChangeNs){
+			$this->changeSkin($this->pendingSkin);
+		}
 		if($this->session->isChangingDimension()){
 			$this->rejectAuthInputActions($packet);
 			return true;
@@ -992,20 +996,28 @@ class InGamePacketHandler extends PacketHandler{
 	}
 
 	public function handlePlayerSkin(PlayerSkinPacket $packet) : bool{
-		$now = hrtime(true);
-		if($now < $this->nextSkinChangeNs){
-			//skins are costly to validate and are sent to every viewer
-			$this->session->getLogger()->debug("Refused skin change request, too soon after the previous one");
-			return true;
-		}
-		$this->nextSkinChangeNs = $now + self::MIN_SKIN_CHANGE_INTERVAL_NS;
-
 		if($packet->skin->getFullSkinId() === $this->lastRequestedFullSkinId){
 			//TODO: HACK! In 1.19.60, the client sends its skin back to us if we sent it a skin different from the one
 			//it's using. We need to prevent this from causing a feedback loop.
 			$this->session->getLogger()->debug("Refused duplicate skin change request");
+			$this->pendingSkin = null;
 			return true;
 		}
+		if(hrtime(true) < $this->nextSkinChangeNs){
+			//skins are costly to validate and are sent to every viewer, so only the latest one waits out the interval
+			$this->session->getLogger()->debug("Deferred skin change request, too soon after the previous one");
+			$this->pendingSkin = $packet;
+			return true;
+		}
+		return $this->changeSkin($packet);
+	}
+
+	/**
+	 * @throws PacketHandlingException
+	 */
+	private function changeSkin(PlayerSkinPacket $packet) : bool{
+		$this->pendingSkin = null;
+		$this->nextSkinChangeNs = hrtime(true) + self::MIN_SKIN_CHANGE_INTERVAL_NS;
 		$this->lastRequestedFullSkinId = $packet->skin->getFullSkinId();
 
 		$this->session->getLogger()->debug("Processing skin change request");

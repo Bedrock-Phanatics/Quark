@@ -417,14 +417,34 @@ final class InGamePacketHandlerTest extends TestCase{
 		$session->method("getTypeConverter")->willReturn($typeConverter);
 		$session->method("getLogger")->willReturn(new \PrefixedLogger($this->createMock(\Logger::class), "test"));
 		$player = $this->player();
-		$player->expects(self::once())->method("changeSkin")->willReturn(true);
+		$player->method("getLocation")->willReturn(new Location(0, 0, 0, null, 0, 0));
+		/** @var \ArrayObject<int, string> $applied */
+		$applied = new \ArrayObject();
+		$player->method("changeSkin")->willReturnCallback(function(Skin $skin, string $newSkinName) use ($applied) : bool{
+			$applied[] = $newSkinName;
+			return true;
+		});
 		$handler = new InGamePacketHandler($player, $session, $this->createMock(InventoryManager::class));
-
 		$image = new SkinImage(64, 64, str_repeat("\x00", 64 * 64 * 4));
-		foreach(["a", "b"] as $fullSkinId){
-			$skin = new SkinData("id", "{}", $image, fullSkinId: $fullSkinId);
-			self::assertTrue($handler->handlePlayerSkin(PlayerSkinPacket::create(Uuid::uuid4(), "", "", $skin)));
-		}
+		$send = static fn(string $id) => self::assertTrue($handler->handlePlayerSkin(PlayerSkinPacket::create(Uuid::uuid4(), "", $id, new SkinData("id", "{}", $image, fullSkinId: $id))));
+		$intervalPassed = static fn() => new \ReflectionProperty(InGamePacketHandler::class, "nextSkinChangeNs")->setValue($handler, 0);
+
+		$send("a");
+		$send("b");
+		$send("c");
+		$handler->handlePlayerAuthInput(self::authInput());
+		self::assertSame(["a"], $applied->getArrayCopy());
+		//only the latest refused change is kept, and it applies once the interval has passed
+		$intervalPassed();
+		$handler->handlePlayerAuthInput(self::authInput());
+		self::assertSame(["a", "c"], $applied->getArrayCopy());
+
+		//going back to the current skin drops the deferred change
+		$send("d");
+		$send("c");
+		$intervalPassed();
+		$handler->handlePlayerAuthInput(self::authInput());
+		self::assertSame(["a", "c"], $applied->getArrayCopy());
 	}
 
 	public function testChatAndCommandsShareAFloodBudget() : void{
