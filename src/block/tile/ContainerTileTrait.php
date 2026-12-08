@@ -106,9 +106,10 @@ trait ContainerTileTrait{
 
 		$world = $pos->getWorld();
 		$dropPos = $pos->add(0.5, 0.5, 0.5);
-		foreach($inv->getContents() as $k => $item){
+		$items = $inv->getContents();
+		$inv->clearAll();
+		foreach($items as $item){
 			$world->dropItem($dropPos, $item);
 		}
-		$inv->clearAll();
 	}
 }

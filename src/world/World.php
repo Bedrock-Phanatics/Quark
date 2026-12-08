@@ -2061,13 +2061,22 @@ class World implements ChunkManager{
 		}
 	}
 
-	public function saveChunks() : void{
+	/** @param list<int>|null $chunkHashes Chunk hashes to save, or null to save all loaded chunks. */
+	public function saveChunks(?array $chunkHashes = null) : void{
+		if($chunkHashes === null){
+			$chunks = $this->chunks;
+		}else{
+			$chunks = [];
+			foreach($chunkHashes as $hash){
+				$chunks[$hash] = $this->chunks[$hash] ?? throw new \InvalidArgumentException("Cannot save an unloaded chunk");
+			}
+		}
 		$syncChunkSaveScope = $this->pulse->syncChunkSave->start();
 		try{
 			//every chunk gets its attempt before a failure is reported, and a failed one stays dirty for the next save
 			$failure = null;
 			$failed = 0;
-			foreach($this->chunks as $chunkHash => $chunk){
+			foreach($chunks as $chunkHash => $chunk){
 				self::getXZ($chunkHash, $chunkX, $chunkZ);
 				try{
 					$this->saveChunk($chunkX, $chunkZ, $chunkHash, $chunk);

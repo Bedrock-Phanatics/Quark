@@ -27,6 +27,7 @@ use PHPUnit\Framework\TestCase;
 use quark\block\Block;
 use quark\block\FlowerPot;
 use quark\block\ItemFrame;
+use quark\block\tile\Chest as TileChest;
 use quark\block\tile\Jukebox as TileJukebox;
 use quark\block\tile\Lectern as TileLectern;
 use quark\block\tile\ShulkerBox as TileShulkerBox;
@@ -39,8 +40,10 @@ use quark\item\Item;
 use quark\item\VanillaItems;
 use quark\plugin\Plugin;
 use quark\plugin\PluginManager;
+use quark\pulse\internal\PulseZones;
 use quark\Server;
 use quark\world\redstone\RedstoneHarness;
+use RuntimeException;
 use function array_filter;
 use function array_map;
 use function array_values;
@@ -60,6 +63,27 @@ final class ExplosionContentsTest extends TestCase{
 		self::assertTrue($explosion->explodeB());
 		$items = array_filter($world->getEntities(), fn($entity) => $entity instanceof ItemEntity && !$entity->isFlaggedForDespawn());
 		return array_values(array_map(fn(ItemEntity $entity) => $entity->getItem(), $items));
+	}
+
+	public function testInterruptedChestDropsCannotBeIssuedAgain() : void{
+		PulseZones::init();
+		$failure = new RuntimeException('drop failed');
+		$world = $this->createMock(World::class);
+		$world->method('isLoaded')->willReturn(true);
+		$world->expects(self::exactly(2))->method('dropItem')->willReturnOnConsecutiveCalls(null, self::throwException($failure));
+		$tile = new TileChest();
+		$tile->attach(new Position(2, 1, 0, $world));
+		$tile->getInventory()->setItem(0, VanillaItems::DIAMOND());
+		$tile->getInventory()->setItem(1, VanillaItems::GOLD_INGOT());
+
+		try{
+			$tile->onBlockDestroyed();
+			self::fail('Expected an interrupted drop');
+		}catch(RuntimeException $e){
+			self::assertSame($failure, $e);
+		}
+		self::assertSame([], $tile->getInventory()->getContents());
+		$tile->onBlockDestroyed();
 	}
 
 	public function testExplodedShulkerBoxesAlwaysKeepTheirContents() : void{
