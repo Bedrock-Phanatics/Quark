@@ -47,6 +47,9 @@ class Network{
 	/** @var AdvancedNetworkInterface[] */
 	private array $advancedInterfaces = [];
 
+	/** @var array<int, true> */
+	private array $unregisteringInterfaces = [];
+
 	/** @var array<string, Transport> */
 	private array $transports = [];
 	/** @var array<string, Transport> */
@@ -190,12 +193,24 @@ class Network{
 	 * @throws \InvalidArgumentException
 	 */
 	public function unregisterInterface(NetworkInterface $interface) : void{
-		if(!isset($this->interfaces[$hash = spl_object_id($interface)])){
+		$hash = spl_object_id($interface);
+		if(isset($this->unregisteringInterfaces[$hash])){
+			return;
+		}
+		if(!isset($this->interfaces[$hash])){
 			throw new \InvalidArgumentException("Interface " . get_class($interface) . " is not registered on this network");
 		}
-		(new NetworkInterfaceUnregisterEvent($interface))->call();
-		unset($this->interfaces[$hash], $this->advancedInterfaces[$hash]);
-		$interface->shutdown();
+		$this->unregisteringInterfaces[$hash] = true;
+		try{
+			try{
+				(new NetworkInterfaceUnregisterEvent($interface))->call();
+			}finally{
+				unset($this->interfaces[$hash], $this->advancedInterfaces[$hash]);
+				$interface->shutdown();
+			}
+		}finally{
+			unset($this->unregisteringInterfaces[$hash]);
+		}
 	}
 
 	/**

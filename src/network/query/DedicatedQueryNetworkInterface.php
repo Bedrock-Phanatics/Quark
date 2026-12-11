@@ -62,7 +62,7 @@ use const SOL_UDP;
 final class DedicatedQueryNetworkInterface implements AdvancedNetworkInterface{
 	private const int MAX_RECEIVE_ATTEMPTS_PER_TICK = 64;
 
-	private ?\Socket $socket;
+	private ?\Socket $socket = null;
 	private Network $network;
 	/**
 	 * @var int[] address => timeout time
@@ -75,35 +75,40 @@ final class DedicatedQueryNetworkInterface implements AdvancedNetworkInterface{
 	public function __construct(
 		private string $ip,
 		private int $port,
-		bool $ipV6,
+		private bool $ipV6,
 		private \Logger $logger
-	){
-		$socket = @socket_create($ipV6 ? AF_INET6 : AF_INET, SOCK_DGRAM, SOL_UDP);
+	){}
+
+	public function start() : void{
+		if($this->socket !== null){
+			throw new \LogicException("Query socket is already running");
+		}
+		$socket = @socket_create($this->ipV6 ? AF_INET6 : AF_INET, SOCK_DGRAM, SOL_UDP);
 		if($socket === false){
 			throw new \RuntimeException("Failed to create socket");
 		}
-		if($ipV6){
-			socket_set_option($socket, IPPROTO_IPV6, IPV6_V6ONLY, 1); //disable linux's cool but annoying ipv4-over-ipv6 network stack
+		try{
+			if($this->ipV6 && !@socket_set_option($socket, IPPROTO_IPV6, IPV6_V6ONLY, 1)){
+				$error = socket_last_error($socket);
+				throw new \RuntimeException("Failed to restrict query socket to IPv6: " . trim(socket_strerror($error)), $error);
+			}
+			if(!@socket_set_nonblock($socket)){
+				$error = socket_last_error($socket);
+				throw new \RuntimeException("Failed to make query socket nonblocking: " . trim(socket_strerror($error)), $error);
+			}
+			if(!@socket_bind($socket, $this->ip, $this->port)){
+				$error = socket_last_error($socket);
+				if($error === SOCKET_EADDRINUSE){ //platform error messages aren't consistent
+					throw new \RuntimeException("Failed to bind socket: Something else is already running on $this->ip $this->port", $error);
+				}
+				throw new \RuntimeException("Failed to bind to $this->ip $this->port: " . trim(socket_strerror($error)), $error);
+			}
+			$this->logger->info("Running on $this->ip $this->port");
+		}catch(\Throwable $e){
+			socket_close($socket);
+			throw $e;
 		}
 		$this->socket = $socket;
-	}
-
-	public function start() : void{
-		if($this->socket === null){
-			throw new \LogicException("Query socket is closed");
-		}
-		if(!@socket_set_nonblock($this->socket)){
-			$error = socket_last_error($this->socket);
-			throw new \RuntimeException("Failed to make query socket nonblocking: " . trim(socket_strerror($error)), $error);
-		}
-		if(!@socket_bind($this->socket, $this->ip, $this->port)){
-			$error = socket_last_error($this->socket);
-			if($error === SOCKET_EADDRINUSE){ //platform error messages aren't consistent
-				throw new \RuntimeException("Failed to bind socket: Something else is already running on $this->ip $this->port", $error);
-			}
-			throw new \RuntimeException("Failed to bind to $this->ip $this->port: " . trim(socket_strerror($error)), $error);
-		}
-		$this->logger->info("Running on $this->ip $this->port");
 	}
 
 	public function setName(string $name) : void{
