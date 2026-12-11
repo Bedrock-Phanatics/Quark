@@ -111,7 +111,12 @@ trait RedstoneRepeaterBehavior{
 	private function syncLockState() : bool{
 		$locked = $this->isLocked();
 		if($locked !== $this->getLockedState()){
-			$this->position->getWorld()->setBlock($this->position, $this->setLocked($locked), false);
+			$position = $this->position;
+			$world = $position->getWorld();
+			if($locked){
+				RedstoneManager::getInstance()->get($world)->removeExtraDataAt($position->getFloorX(), $position->getFloorY(), $position->getFloorZ());
+			}
+			$world->setBlock($position, $this->setLocked($locked), false);
 		}
 		return $locked;
 	}
@@ -121,6 +126,9 @@ trait RedstoneRepeaterBehavior{
 		assert($source instanceof Block);
 		if($source instanceof self && Facing::axis($source->getFacing()) !== Facing::axis($this->facing)){
 			$this->syncLockState();
+		}
+		if($this->getLockedState()){
+			return;
 		}
 		$world = RedstoneManager::getInstance()->get($this->position->getWorld());
 		if($world->getExtraDataAt((int) $this->position->x, (int) $this->position->y, (int) $this->position->z) instanceof RedstoneRepeaterBlockData){
@@ -146,6 +154,9 @@ trait RedstoneRepeaterBehavior{
 	}
 
 	public function onRedstoneTickReceive() : void{
+		if($this->getLockedState() && $this->syncLockState()){
+			return;
+		}
 		$world = RedstoneManager::getInstance()->get($this->position->getWorld());
 		$extra_data = $world->getExtraDataAt((int) $this->position->x, (int) $this->position->y, (int) $this->position->z);
 		if(!($extra_data instanceof RedstoneRepeaterBlockData)){

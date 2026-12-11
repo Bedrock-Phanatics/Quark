@@ -33,6 +33,8 @@ use quark\block\RedstoneTorch;
 use quark\block\RedstoneWire;
 use quark\block\tile\ContainerTile;
 use quark\block\utils\LeverFacing;
+use quark\block\utils\redstone\PowerSource;
+use quark\block\utils\redstone\RedstoneRepeaterBlockData;
 use quark\block\VanillaBlocks;
 use quark\entity\Location;
 use quark\entity\object\ItemEntity;
@@ -324,6 +326,40 @@ final class RedstoneCircuitTest extends TestCase{
 		$this->h->tick(10);
 		$repeater = $this->h->get(2, 1, 0);
 		self::assertInstanceOf(RedstoneRepeater::class, $repeater);
+		self::assertFalse($repeater->getLockedState());
+	}
+
+	public function testRepeaterDoesNotReplayAPulseOverlappingALock() : void{
+		$this->h->place(2, 1, 0, VanillaBlocks::REDSTONE_REPEATER()->setFacing(Facing::WEST)->setDelay(4));
+		$this->h->place(2, 1, -1, VanillaBlocks::REDSTONE_REPEATER()->setFacing(Facing::NORTH));
+		$this->h->tick(10);
+
+		$this->h->place(1, 1, 0, VanillaBlocks::REDSTONE());
+		$repeater = $this->h->get(2, 1, 0);
+		$source = $this->h->get(1, 1, 0);
+		self::assertInstanceOf(RedstoneRepeater::class, $repeater);
+		self::assertInstanceOf(PowerSource::class, $source);
+		$repeater->power($source);
+		$pending = $this->h->state()->getExtraDataAt(2, 1, 0);
+		self::assertInstanceOf(RedstoneRepeaterBlockData::class, $pending);
+		self::assertSame(RedstoneRepeaterBlockData::OPERATION_SWITCH_ON, $pending->operation);
+		$this->h->place(2, 1, -2, VanillaBlocks::REDSTONE());
+		$this->h->tick(4);
+		$repeater = $this->h->get(2, 1, 0);
+		self::assertInstanceOf(RedstoneRepeater::class, $repeater);
+		self::assertTrue($repeater->getLockedState());
+		self::assertFalse($repeater->isPowered());
+
+		$this->h->set(1, 1, 0, VanillaBlocks::AIR());
+		$this->h->tick(8);
+		self::assertNull($this->h->state()->getExtraDataAt(2, 1, 0));
+		$this->h->set(2, 1, -2, VanillaBlocks::AIR());
+		for($tick = 0; $tick < 20; ++$tick){
+			$this->h->tick();
+			$repeater = $this->h->get(2, 1, 0);
+			self::assertInstanceOf(RedstoneRepeater::class, $repeater);
+			self::assertFalse($repeater->isPowered(), "A pulse queued before the lock must not replay after unlocking");
+		}
 		self::assertFalse($repeater->getLockedState());
 	}
 

@@ -52,7 +52,6 @@ class RedstoneRepeater extends Flowable implements PoweredByRedstone, Horizontal
 	protected int $delay = self::MIN_DELAY;
 	protected bool $locked = false;
 
-
 	protected function describeBlockOnlyState(RuntimeDataDescriber $w) : void{
 		$w->horizontalFacing($this->facing);
 		$w->boundedIntAuto(self::MIN_DELAY, self::MAX_DELAY, $this->delay);
