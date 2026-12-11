@@ -183,6 +183,7 @@ class NetworkSession{
 		ProtocolInfo::BLOCK_ACTOR_DATA_PACKET => 16 * 1024,
 		ProtocolInfo::PLAYER_AUTH_INPUT_PACKET => 128 * 1024,
 		ProtocolInfo::ITEM_STACK_REQUEST_PACKET => 256 * 1024,
+		ProtocolInfo::VIRTUAL_CONTAINER_CLOSE_PACKET => 17,
 	];
 
 	private PacketRateLimiter $packetBatchLimiter;
@@ -281,6 +282,12 @@ class NetworkSession{
 	public function recordProtocolVersion(int $version) : void{
 		$this->protocolVersion = $version;
 		$this->getPulseNetwork()?->updateSession($this->pulseSessionId, $version, $this->connectionPhase);
+	}
+
+	/** @internal */
+	public function canOpenVirtualInventory() : bool{
+		return $this->protocolVersion !== null && $this->protocolVersion >= 2259 && $this->isConnected() &&
+			$this->getHandler() instanceof InGamePacketHandler && !$this->isChangingDimension();
 	}
 
 	/** @internal */
@@ -855,6 +862,9 @@ class NetworkSession{
 				}
 				if($network !== null && $window !== null){ $network->count($window, PulseNetwork::DECODED); }
 				if($stream->getUnreadLength() > 0){
+					if($packetId === ProtocolInfo::VIRTUAL_CONTAINER_CLOSE_PACKET){
+						throw new PacketHandlingException("Trailing data in virtual container close");
+					}
 					$this->logger->debug("Still " . $stream->getUnreadLength() . " bytes unread in " . $packet->getName());
 				}
 			}finally{

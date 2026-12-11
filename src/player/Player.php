@@ -31,6 +31,7 @@ use pocketmine\network\mcpe\protocol\MovePlayerPacket;
 use pocketmine\network\mcpe\protocol\SetActorMotionPacket;
 use pocketmine\network\mcpe\protocol\types\BlockPosition;
 use pocketmine\network\mcpe\protocol\types\DimensionIds;
+use pocketmine\network\mcpe\protocol\types\VirtualContainerCloseCause;
 use pocketmine\network\mcpe\protocol\types\entity\EntityMetadataCollection;
 use pocketmine\network\mcpe\protocol\types\entity\EntityMetadataFlags;
 use pocketmine\network\mcpe\protocol\types\entity\EntityMetadataProperties;
@@ -105,6 +106,7 @@ use quark\inventory\CombinedInventoryProxy;
 use quark\inventory\CreativeInventory;
 use quark\inventory\Inventory;
 use quark\inventory\SimpleInventory;
+use quark\inventory\VirtualInventoryWindow;
 use quark\inventory\transaction\action\DropItemAction;
 use quark\inventory\transaction\InventoryTransaction;
 use quark\inventory\transaction\TransactionBuilder;
@@ -243,6 +245,7 @@ class Player extends Human implements CommandSender, ChunkListener, IPlayer, Nev
 
 	protected ?InventoryWindow $currentWindow = null;
 	private bool $evacuatingInventories = false;
+	private bool $closingInventoryForTeleport = false;
 	private CallbackInventoryListener $itemHeldListener;
 	/**
 	 * @var PlayerInventoryWindow[]
@@ -931,6 +934,9 @@ class Player extends Human implements CommandSender, ChunkListener, IPlayer, Nev
 	 * and entity it had.
 	 */
 	public function onClientDimensionChange() : void{
+		if($this->currentWindow instanceof VirtualInventoryWindow){
+			$this->removeCurrentWindow();
+		}
 		$this->nextChunkOrderRun = 0;
 		$this->spawnChunkLoadCount = 0;
 		$this->pendingSpawnChunks = [];
@@ -3118,7 +3124,13 @@ class Player extends Human implements CommandSender, ChunkListener, IPlayer, Nev
 	public function teleport(Vector3 $pos, ?float $yaw = null, ?float $pitch = null) : bool{
 		if(parent::teleport($pos, $yaw, $pitch)){
 
-			$this->removeCurrentWindow();
+			$wasClosing = $this->closingInventoryForTeleport;
+			$this->closingInventoryForTeleport = true;
+			try{
+				$this->removeCurrentWindow();
+			}finally{
+				$this->closingInventoryForTeleport = $wasClosing;
+			}
 			$this->stopSleep();
 
 			$this->sendPosition($this->location, $this->location->yaw, $this->location->pitch, MovePlayerPacket::MODE_TELEPORT);
@@ -3207,6 +3219,7 @@ class Player extends Human implements CommandSender, ChunkListener, IPlayer, Nev
 				$windows[] = $currentWindow;
 			}
 
+			$virtual = $currentWindow instanceof VirtualInventoryWindow;
 			$builder = new TransactionBuilder();
 			$dropActions = [];
 			foreach($windows as $window){
@@ -3215,7 +3228,7 @@ class Player extends Human implements CommandSender, ChunkListener, IPlayer, Nev
 				if(count($contents) > 0){
 					$drops = $builder->getActionBuilder($mainWindow)->addItem(...$contents);
 					foreach($drops as $drop){
-						$builder->addAction($dropActions[] = self::cleanupDropAction($drop));
+						$builder->addAction($dropActions[] = self::cleanupDropAction($drop, $virtual));
 					}
 
 					$builder->getActionBuilder($window)->clearAll();
@@ -3224,11 +3237,16 @@ class Player extends Human implements CommandSender, ChunkListener, IPlayer, Nev
 
 			$actions = $builder->generateActions();
 			if(count($actions) !== 0){
-				$transaction = new class($this, $actions) extends InventoryTransaction{
+				$transaction = new class($this, $actions, $virtual) extends InventoryTransaction{
 					public bool $eventCancelled = false;
 
+					/** @param array<int, \quark\inventory\transaction\action\InventoryAction> $actions */
+					public function __construct(Player $player, array $actions, private bool $virtual){
+						parent::__construct($player, $actions);
+					}
+
 					protected function callExecuteEvent() : bool{
-						$this->eventCancelled = !parent::callExecuteEvent();
+						$this->eventCancelled = !$this->virtual && !parent::callExecuteEvent();
 						return !$this->eventCancelled;
 					}
 				};
@@ -3259,7 +3277,7 @@ class Player extends Human implements CommandSender, ChunkListener, IPlayer, Nev
 									break;
 								}
 							}
-							$action ??= self::cleanupDropAction($drop);
+							$action ??= self::cleanupDropAction($drop, $virtual);
 							if($action->onPreExecute($this)){
 								$action->execute($this);
 							}
@@ -3276,7 +3294,15 @@ class Player extends Human implements CommandSender, ChunkListener, IPlayer, Nev
 	 * A drop that asks its plugins only once, so a cleanup rebuilt after a refused drop can't offer the same items
 	 * again: a plugin that keeps the items of drops it cancels would get them twice.
 	 */
-	private static function cleanupDropAction(Item $item) : DropItemAction{
+	private static function cleanupDropAction(Item $item, bool $virtual) : DropItemAction{
+		if($virtual){
+			// Returning items already owned by the player must not be vetoed by a drop listener.
+			return new class($item) extends DropItemAction{
+				public function onPreExecute(Player $source) : bool{
+					return true;
+				}
+			};
+		}
 		return new class($item) extends DropItemAction{
 			private ?bool $allowed = null;
 
@@ -3312,6 +3338,9 @@ class Player extends Human implements CommandSender, ChunkListener, IPlayer, Nev
 		if($window instanceof PlayerInventoryWindow){
 			throw new \InvalidArgumentException("Player inventory windows are always open");
 		}
+		if($window instanceof VirtualInventoryWindow && !$this->canOpenVirtualInventory()){
+			return false;
+		}
 		$inventoryManager = $this->getNetworkSession()->getInvManager() ?? throw new \InvalidArgumentException("Player cannot open inventories in this state");
 		$inventory = $window->getInventory();
 		$inventories = $inventory instanceof CombinedInventoryProxy ? [$inventory, ...$inventory->getBackingInventories()] : [$inventory];
@@ -3331,7 +3360,7 @@ class Player extends Human implements CommandSender, ChunkListener, IPlayer, Nev
 		}
 
 		$this->removeCurrentWindow();
-		if($this->currentWindow !== null || !$this->isConnected()){
+		if($this->currentWindow !== null || !$this->isConnected() || ($window instanceof VirtualInventoryWindow && !$this->canOpenVirtualInventory())){
 			//a close event handler opened something else or kicked the player, opening ours now would leak that window
 			return false;
 		}
@@ -3351,8 +3380,35 @@ class Player extends Human implements CommandSender, ChunkListener, IPlayer, Nev
 	}
 
 	public function removeCurrentWindow() : void{
+		$this->closeCurrentWindow(null);
+	}
+
+	/** @internal */
+	public function closeVirtualInventoryWindow(VirtualInventoryWindow $window, VirtualContainerCloseCause $cause) : void{
+		if($this->currentWindow === $window){
+			$this->closeCurrentWindow($cause);
+		}
+	}
+
+	private function canOpenVirtualInventory() : bool{
+		return !$this->evacuatingInventories && !$this->closingInventoryForTeleport &&
+			$this->spawned && $this->isAlive() && $this->isConnected() &&
+			$this->getNetworkSession()->canOpenVirtualInventory();
+	}
+
+	private function closeCurrentWindow(?VirtualContainerCloseCause $cause) : void{
 		$window = $this->currentWindow;
-		$this->doCloseInventory($window);
+		if($window instanceof VirtualInventoryWindow && !$window->beginClose($cause ?? VirtualContainerCloseCause::SERVER_REQUESTED)){
+			return;
+		}
+		try{
+			$this->doCloseInventory($window);
+		}catch(\Throwable $e){
+			if(!$window instanceof VirtualInventoryWindow){
+				throw $e;
+			}
+			$this->logger->logException($e);
+		}
 		if($window === null || $this->currentWindow !== $window){
 			//nothing to close, or an event handler during the clean-up already closed or replaced it
 			return;
@@ -3360,8 +3416,17 @@ class Player extends Human implements CommandSender, ChunkListener, IPlayer, Nev
 		$this->logger->debug("Closing inventory window " . get_class($window) . "#" . spl_object_id($window));
 		$this->currentWindow = null;
 		$window->onClose();
-		$this->getNetworkSession()->getInvManager()?->onCurrentWindowRemove();
-		(new InventoryCloseEvent($window))->call();
+		try{
+			$this->getNetworkSession()->getInvManager()?->onCurrentWindowRemove();
+		}finally{
+			try{
+				(new InventoryCloseEvent($window))->call();
+			}finally{
+				if($window instanceof VirtualInventoryWindow){
+					$window->notifyClose();
+				}
+			}
+		}
 	}
 
 	/**

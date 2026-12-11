@@ -1,6 +1,12 @@
 # Hand-encoded from the Bedrock 1.26.70 (2259) packet schemas.
 # https://mojang.github.io/bedrock-protocol-docs/1.26.70/
 # <sender> <packet id> <packet hex>
+# Virtual menu with an empty slot and a stack with server net ID 123
+server 366 ee020aac02044d656e75020000000000000000010003000201f601960100
+# Virtual menu close request, client acknowledgement and server confirmation
+server 367 ef02ac020002
+client 367 ef02ac020102
+server 367 ef02ac020200
 # Text with translation parameters and queue enabled
 server 9 09010202196d756c7469706c617965722e706c617965722e6a6f696e65640106506c6179657201000000
 # Command block with raw last output

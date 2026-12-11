@@ -72,6 +72,20 @@ class SlotChangeAction extends InventoryAction{
 	 * @throws TransactionValidationException
 	 */
 	public function validate(Player $source) : void{
+		$this->validateSource($source);
+		if($this->targetItem->getCount() > $this->targetItem->getMaxStackSize()){
+			throw new TransactionValidationException("Target item exceeds item type max stack size");
+		}
+		$inventory = $this->inventoryWindow->getInventory();
+		$this->validateTarget($inventory, $this->inventorySlot);
+		if($inventory instanceof CombinedInventoryProxy){
+			$backing = $inventory->getBackingInventory($this->inventorySlot, $localSlot);
+			$this->validateTarget($backing, $localSlot);
+		}
+	}
+
+	/** @internal */
+	public function validateSource(Player $source) : void{
 		if($this->inventoryWindow->getViewer() !== $source){
 			throw new TransactionValidationException("Window belongs to another player");
 		}
@@ -90,14 +104,6 @@ class SlotChangeAction extends InventoryAction{
 		if(!$inventory->getItem($this->inventorySlot)->equalsExact($this->sourceItem)){
 			throw new TransactionValidationException("Slot does not contain expected original item");
 		}
-		if($this->targetItem->getCount() > $this->targetItem->getMaxStackSize()){
-			throw new TransactionValidationException("Target item exceeds item type max stack size");
-		}
-		$this->validateTarget($inventory, $this->inventorySlot);
-		if($inventory instanceof CombinedInventoryProxy){
-			$backing = $inventory->getBackingInventory($this->inventorySlot, $localSlot);
-			$this->validateTarget($backing, $localSlot);
-		}
 	}
 
 	private function validateTarget(Inventory $inventory, int $slot) : void{
@@ -106,7 +112,7 @@ class SlotChangeAction extends InventoryAction{
 		}
 		if($inventory instanceof SlotValidatedInventory && !$this->targetItem->isNull()){
 			foreach($inventory->getSlotValidators() as $validator){
-				$ret = $validator->validate($inventory, $this->targetItem, $slot);
+				$ret = $validator->validate($inventory, clone $this->targetItem, $slot);
 				if($ret !== null){
 					throw new TransactionValidationException("Target item is not accepted by the inventory at slot #" . $this->inventorySlot . ": " . $ret->getMessage(), 0, $ret);
 				}

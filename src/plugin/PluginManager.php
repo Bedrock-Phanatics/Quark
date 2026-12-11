@@ -32,6 +32,7 @@ use quark\event\ListenerMethodTags;
 use quark\event\plugin\PluginDisableEvent;
 use quark\event\plugin\PluginEnableEvent;
 use quark\event\RegisteredListener;
+use quark\inventory\VirtualInventory;
 use quark\lang\KnownTranslationFactory;
 use quark\permission\DefaultPermissions;
 use quark\permission\PermissionManager;
@@ -635,6 +636,7 @@ class PluginManager{
 			//every step runs even if a plugin throws, the first failure is rethrown afterwards
 			foreach([
 				fn() => PulseZones::getPluginLifecycleZone($plugin->getDescription()->getFullName(), "disable")->time(fn() => $plugin->onEnableStateChange(false)),
+				fn() => VirtualInventory::closeOwnedBy($plugin),
 				fn() => $plugin->getScheduler()->shutdown(),
 				function() use ($plugin) : void{
 					foreach($this->server->getOnlinePlayers() as $player){

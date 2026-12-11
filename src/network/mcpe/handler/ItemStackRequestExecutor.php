@@ -47,6 +47,7 @@ use quark\block\inventory\window\EnchantingTableInventoryWindow;
 use quark\crafting\ShapedRecipe;
 use quark\crafting\ShapelessRecipe;
 use quark\crafting\ShapelessRecipeType;
+use quark\inventory\Hotbar;
 use quark\inventory\Inventory;
 use quark\inventory\transaction\action\CreateItemAction;
 use quark\inventory\transaction\action\DestroyItemAction;
@@ -56,17 +57,23 @@ use quark\inventory\transaction\EnchantingTransaction;
 use quark\inventory\transaction\InventoryTransaction;
 use quark\inventory\transaction\SlotChangeActionBuilder;
 use quark\inventory\transaction\TransactionBuilder;
+use quark\inventory\VirtualInventoryInteraction;
+use quark\inventory\VirtualInventoryWindow;
 use quark\item\Durable;
 use quark\item\Item;
 use quark\network\mcpe\cache\CraftingDataCache;
 use quark\network\mcpe\InventoryManager;
+use quark\network\mcpe\ItemStackInfo;
 use quark\player\InventoryWindow;
 use quark\player\Player;
 use quark\player\PlayerInventoryType;
 use quark\utils\AssumptionFailedError;
 use quark\utils\Utils;
 use function array_key_first;
+use function array_keys;
 use function count;
+use function get_class;
+use function min;
 use function spl_object_id;
 
 class ItemStackRequestExecutor{
@@ -84,10 +91,17 @@ class ItemStackRequestExecutor{
 	private bool $createdItemFromCreativeInventory = false;
 	private int $createdItemsTakenCount = 0;
 
+	/** @var array<int, array<int, array{InventoryWindow, ItemStackInfo}>> */
+	private array $observedSlots = [];
+	/** @var array<int, array<int, true>> */
+	private array $writtenSlots = [];
+	private bool $closedVirtualReference = false;
+
 	public function __construct(
 		private Player $player,
 		private InventoryManager $inventoryManager,
-		private ItemStackRequest $request
+		private ItemStackRequest $request,
+		private ?VirtualInventoryWindow $virtualWindow = null
 	){
 		$this->builder = new TransactionBuilder();
 	}
@@ -99,7 +113,7 @@ class ItemStackRequestExecutor{
 		if($inventory instanceof InventoryWindow){
 			$inventory = $inventory->getInventory();
 		}
-		return (new \ReflectionClass($inventory))->getShortName() . "#" . spl_object_id($inventory) . ", slot: $slot";
+		return get_class($inventory) . "#" . spl_object_id($inventory) . ", slot: $slot";
 	}
 
 	/**
@@ -126,8 +140,23 @@ class ItemStackRequestExecutor{
 	 * @throws ItemStackRequestProcessException
 	 */
 	protected function getBuilderInventoryAndSlot(ItemStackRequestSlotInfo $info) : array{
-		[$windowId, $slotId] = ItemStackContainerIdTranslator::translate($info->getContainerName()->getContainerId(), $this->inventoryManager->getCurrentWindowId(), $info->getSlotId());
-		$windowAndSlot = $this->inventoryManager->locateWindowAndSlot($windowId, $slotId);
+		$container = $info->getContainerName();
+		$containerId = $container->getContainerId();
+		$slotId = $info->getSlotId();
+		if($containerId === ContainerUIIds::VIRTUAL_CONTAINER && $this->virtualWindow === null){
+			$this->closedVirtualReference = true;
+			$this->inventoryManager->recordVirtualRequest($this->request->getRequestId());
+			throw new ItemStackRequestProcessException("Virtual inventory session is closed");
+		}
+		if($this->virtualWindow !== null && ($container->getDynamicId() !== null || !match($containerId){
+			ContainerUIIds::VIRTUAL_CONTAINER, ContainerUIIds::INVENTORY, ContainerUIIds::COMBINED_HOTBAR_AND_INVENTORY => true,
+			ContainerUIIds::HOTBAR => $slotId < Hotbar::SIZE,
+			ContainerUIIds::CURSOR => $slotId === UIInventorySlotOffset::CURSOR,
+			default => false
+		})){
+			throw new ItemStackRequestProcessException("Invalid inventory container or slot for a virtual window");
+		}
+		$windowAndSlot = $this->inventoryManager->locateStackRequestSlot($containerId, $slotId);
 		if($windowAndSlot === null){
 			throw new ItemStackRequestProcessException("No open inventory matches container UI ID: " . $info->getContainerName()->getContainerId() . ", slot ID: " . $info->getSlotId());
 		}
@@ -136,12 +165,45 @@ class ItemStackRequestExecutor{
 		if(!$inventory->slotExists($slot)){
 			throw new ItemStackRequestProcessException("No such inventory slot :" . $this->prettyInventoryAndSlot($inventory, $slot));
 		}
+		$builder = $this->builder->getActionBuilder($window);
 
-		if($info->getStackId() !== $this->request->getRequestId()){ //the itemstack may have been modified by the current request
+		if($this->virtualWindow !== null){
+			$windowKey = spl_object_id($window);
+			$stack = $this->inventoryManager->getItemStackInfo($inventory, $slot) ??
+				throw new ItemStackRequestProcessException("Slot has no authoritative stack ID");
+			$this->observedSlots[$windowKey][$slot] ??= [$window, $stack];
+			$written = isset($this->writtenSlots[$windowKey][$slot]);
+			if($info->getStackId() === $this->request->getRequestId()){
+				if(!$written){
+					throw new ItemStackRequestProcessException("Current request ID refers to an untouched slot");
+				}
+			}elseif($written){
+				$current = $builder->getItem($slot);
+				if(!$current->isNull() || $info->getStackId() !== 0){
+					if(!$current->canStackWith($inventory->getItem($slot))){
+						throw new ItemStackRequestProcessException("Original stack ID refers to a replaced stack");
+					}
+					$this->matchItemStack($inventory, $slot, $info->getStackId());
+				}
+			}else{
+				$this->matchItemStack($inventory, $slot, $info->getStackId());
+			}
+		}elseif($info->getStackId() !== $this->request->getRequestId()){ //the itemstack may have been modified by the current request
 			$this->matchItemStack($inventory, $slot, $info->getStackId());
 		}
 
-		return [$this->builder->getActionBuilder($window), $slot];
+		return [$builder, $slot];
+	}
+
+	private function writeSlot(SlotChangeActionBuilder $builder, int $slot, Item $item) : void{
+		if($this->virtualWindow !== null){
+			$window = $builder->getInventoryWindow();
+			if($item->getCount() > min($item->getMaxStackSize(), $window->getInventory()->getMaxStackSize())){
+				throw new ItemStackRequestProcessException("Intermediate stack exceeds the slot's stack limit");
+			}
+			$this->writtenSlots[spl_object_id($window)][$slot] = true;
+		}
+		$builder->setItem($slot, $item);
 	}
 
 	/**
@@ -157,7 +219,7 @@ class ItemStackRequestExecutor{
 	 * @throws ItemStackRequestProcessException
 	 */
 	protected function removeItemFromSlot(ItemStackRequestSlotInfo $slotInfo, int $count) : Item{
-		if($slotInfo->getContainerName()->getContainerId() === ContainerUIIds::CREATED_OUTPUT && $slotInfo->getSlotId() === UIInventorySlotOffset::CREATED_ITEM_OUTPUT){
+		if($this->virtualWindow === null && $slotInfo->getContainerName()->getContainerId() === ContainerUIIds::CREATED_OUTPUT && $slotInfo->getSlotId() === UIInventorySlotOffset::CREATED_ITEM_OUTPUT){
 			//special case for the "created item" output slot
 			//TODO: do we need to send a response for this slot info?
 			return $this->takeCreatedItem($count);
@@ -175,7 +237,7 @@ class ItemStackRequestExecutor{
 		}
 
 		$removed = $existingItem->pop($count);
-		$inventory->setItem($slot, $existingItem);
+		$this->writeSlot($inventory, $slot, $existingItem);
 
 		return $removed;
 	}
@@ -200,7 +262,7 @@ class ItemStackRequestExecutor{
 		//we can't use the existing item here; it may be an empty stack
 		$newItem = clone $item;
 		$newItem->setCount($existingItem->getCount() + $count);
-		$inventory->setItem($slot, $newItem);
+		$this->writeSlot($inventory, $slot, $newItem);
 	}
 
 	protected function dropItem(Item $item, int $count) : void{
@@ -331,6 +393,11 @@ class ItemStackRequestExecutor{
 	 * @throws ItemStackRequestProcessException
 	 */
 	protected function processItemStackRequestAction(ItemStackRequestAction $action) : void{
+		if($this->virtualWindow !== null &&
+			!($action instanceof TakeStackRequestAction || $action instanceof PlaceStackRequestAction ||
+				$action instanceof SwapStackRequestAction || $action instanceof DropStackRequestAction)){
+			throw new ItemStackRequestProcessException("Action is unavailable in a virtual inventory");
+		}
 		if(
 			$action instanceof TakeStackRequestAction ||
 			$action instanceof PlaceStackRequestAction
@@ -345,8 +412,8 @@ class ItemStackRequestExecutor{
 
 			$item1 = $inventory1->getItem($slot1);
 			$item2 = $inventory2->getItem($slot2);
-			$inventory1->setItem($slot1, $item2);
-			$inventory2->setItem($slot2, $item1);
+			$this->writeSlot($inventory1, $slot1, $item2);
+			$this->writeSlot($inventory2, $slot2, $item1);
 		}elseif($action instanceof DropStackRequestAction){
 			//TODO: this action has a "randomly" field, I have no idea what it's used for
 			$dropped = $this->removeItemFromSlot($action->getSource(), $action->getCount());
@@ -419,7 +486,7 @@ class ItemStackRequestExecutor{
 			try{
 				$this->processItemStackRequestAction($action);
 			}catch(ItemStackRequestProcessException $e){
-				throw new ItemStackRequestProcessException("Error processing action $k (" . (new \ReflectionClass($action))->getShortName() . "): " . $e->getMessage(), 0, $e);
+				throw new ItemStackRequestProcessException("Error processing action $k (" . get_class($action) . "): " . $e->getMessage(), 0, $e);
 			}
 		}
 		$this->setNextCreatedItem(null);
@@ -434,6 +501,58 @@ class ItemStackRequestExecutor{
 		}
 
 		return $transaction;
+	}
+
+	public function allowVirtualInteraction(?InventoryTransaction $transaction) : bool{
+		$window = $this->virtualWindow;
+		if($window === null){
+			return true;
+		}
+		$slots = array_keys($this->writtenSlots[spl_object_id($window)] ?? []);
+		if($slots === []){
+			return $transaction !== null;
+		}
+		if($transaction === null || !isset($transaction->getInventoryWindows()[spl_object_id($window)])){
+			return false;
+		}
+
+		$transaction->validate();
+		if(!$this->virtualObservationIsCurrent()){
+			return false;
+		}
+		$inventory = $window->getInventory();
+		$allowed = true;
+		foreach($slots as $slot){
+			$allowed = $inventory->canEditSlot($this->player, $slot) && $allowed;
+		}
+		return $inventory->handleInteraction(new VirtualInventoryInteraction($window, $slots, $transaction->getActions())) &&
+			$allowed && $this->virtualObservationIsCurrent();
+	}
+
+	private function virtualObservationIsCurrent() : bool{
+		if($this->inventoryManager->getVirtualWindow() !== $this->virtualWindow){
+			return false;
+		}
+		foreach($this->observedSlots as $slots){
+			foreach($slots as $slot => [$window, $stack]){
+				if($this->inventoryManager->getItemStackInfo($window->getInventory(), $slot) !== $stack){
+					return false;
+				}
+			}
+		}
+		return true;
+	}
+
+	public function reconcileVirtualRequest() : void{
+		foreach($this->observedSlots as $slots){
+			foreach($slots as $slot => [$window]){
+				$this->inventoryManager->reconcileStackRequestSlot($window, $slot);
+			}
+		}
+	}
+
+	public function hasClosedVirtualReference() : bool{
+		return $this->closedVirtualReference;
 	}
 
 	public function getItemStackResponseBuilder() : ItemStackResponseBuilder{

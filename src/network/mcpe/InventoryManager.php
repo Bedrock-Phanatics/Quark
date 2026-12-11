@@ -33,16 +33,21 @@ use pocketmine\network\mcpe\protocol\InventorySlotPacket;
 use pocketmine\network\mcpe\protocol\MobEquipmentPacket;
 use pocketmine\network\mcpe\protocol\PacketDecodeException;
 use pocketmine\network\mcpe\protocol\PlayerEnchantOptionsPacket;
+use pocketmine\network\mcpe\protocol\VirtualContainerClosePacket;
+use pocketmine\network\mcpe\protocol\VirtualContainerOpenPacket;
 use pocketmine\network\mcpe\protocol\types\BlockPosition;
 use pocketmine\network\mcpe\protocol\types\Enchant;
 use pocketmine\network\mcpe\protocol\types\EnchantOption as ProtocolEnchantOption;
 use pocketmine\network\mcpe\protocol\types\inventory\ContainerIds;
+use pocketmine\network\mcpe\protocol\types\inventory\ContainerUIIds;
 use pocketmine\network\mcpe\protocol\types\inventory\FullContainerName;
 use pocketmine\network\mcpe\protocol\types\inventory\ItemStack;
 use pocketmine\network\mcpe\protocol\types\inventory\ItemStackWrapper;
 use pocketmine\network\mcpe\protocol\types\inventory\NetworkInventoryAction;
 use pocketmine\network\mcpe\protocol\types\inventory\UIInventorySlotOffset;
 use pocketmine\network\mcpe\protocol\types\inventory\WindowTypes;
+use pocketmine\network\mcpe\protocol\types\VirtualContainerCloseCause;
+use pocketmine\network\mcpe\protocol\types\VirtualContainerCloseRequestKind;
 use pocketmine\utils\Binary;
 use pocketmine\utils\Limits;
 use quark\block\inventory\window\AnvilInventoryWindow;
@@ -64,10 +69,12 @@ use quark\inventory\Inventory;
 use quark\inventory\InventoryListener;
 use quark\inventory\transaction\action\SlotChangeAction;
 use quark\inventory\transaction\InventoryTransaction;
+use quark\inventory\VirtualInventoryWindow;
 use quark\item\enchantment\EnchantingOption;
 use quark\item\enchantment\EnchantmentInstance;
 use quark\item\Item;
 use quark\network\mcpe\cache\CreativeInventoryCache;
+use quark\network\mcpe\handler\ItemStackContainerIdTranslator;
 use quark\network\PacketHandlingException;
 use quark\player\InventoryWindow;
 use quark\player\Player;
@@ -89,6 +96,8 @@ use function strlen;
  * @phpstan-type ContainerOpenClosure \Closure(int $id, InventoryWindow $window) : (list<ClientboundPacket>|null)
  */
 class InventoryManager implements InventoryListener{
+	private const VIRTUAL_REQUEST_HISTORY = 256;
+
 	/**
 	 * @var InventoryManagerEntry[] spl_object_id(Inventory) => InventoryManagerEntry
 	 * @phpstan-var array<int, InventoryManagerEntry>
@@ -117,6 +126,19 @@ class InventoryManager implements InventoryListener{
 	private ?int $pendingCloseWindowId = null;
 	/** @phpstan-var \Closure() : void */
 	private ?\Closure $pendingOpenWindowCallback = null;
+
+	private int $nextVirtualSessionId = 1;
+	private ?int $virtualSessionId = null;
+	private bool $virtualOpenSent = false;
+	private ?int $pendingVirtualCloseId = null;
+	private bool $virtualClosedByClient = false;
+	private bool $virtualCloseRequested = false;
+	private bool $flushingVirtualClose = false;
+	private bool $processingStackRequests = false;
+
+	private int $latestVirtualRequest = 0;
+	/** @var array<int, int> */
+	private array $virtualRequests = [];
 
 	private int $nextItemStackId = 1;
 	private ?int $currentItemStackRequestId = null;
@@ -165,6 +187,8 @@ class InventoryManager implements InventoryListener{
 		$this->networkIdToWindowMap = [];
 		$this->complexSlotToWindowMap = [];
 		$this->pendingOpenWindowCallback = null;
+		$this->virtualSessionId = $this->pendingVirtualCloseId = null;
+		$this->virtualRequests = [];
 		$this->player->getHotbar()->getSelectedIndexChangeListeners()->remove($this->hotbarListener);
 	}
 
@@ -275,6 +299,67 @@ class InventoryManager implements InventoryListener{
 		return null;
 	}
 
+	/** @return array{InventoryWindow, int}|null */
+	public function locateStackRequestSlot(int $containerId, int $slot) : ?array{
+		if($containerId === ContainerUIIds::VIRTUAL_CONTAINER){
+			$window = $this->getVirtualWindow();
+			return $window !== null && $window->getInventory()->slotExists($slot) ? [$window, $slot] : null;
+		}
+
+		[$windowId, $netSlot] = ItemStackContainerIdTranslator::translate($containerId, $this->getCurrentWindowId(), $slot);
+		$result = $this->locateWindowAndSlot($windowId, $netSlot);
+		return ($result[0] ?? null) instanceof VirtualInventoryWindow ? null : $result;
+	}
+
+	public function getVirtualWindow() : ?VirtualInventoryWindow{
+		$window = $this->networkIdToWindowMap[$this->lastInventoryNetworkId] ?? null;
+		return $this->virtualOpenSent && $window instanceof VirtualInventoryWindow && !$window->isClosing() ? $window : null;
+	}
+
+	public function isClosingVirtualWindow() : bool{
+		return $this->pendingVirtualCloseId !== null || ($this->virtualSessionId !== null && $this->getVirtualWindow() === null);
+	}
+
+	public function recordVirtualRequest(int $id) : bool{
+		// Modern request IDs are negative and odd. Allow bounded reordering without accepting expired IDs again.
+		if($id >= 0 || $id < -Limits::INT32_MAX || ($id & 1) === 0){
+			return false;
+		}
+		$sequence = (-$id + 1) >> 1;
+		if($sequence <= $this->latestVirtualRequest - self::VIRTUAL_REQUEST_HISTORY){
+			return false;
+		}
+		$index = $sequence % self::VIRTUAL_REQUEST_HISTORY;
+		if(($this->virtualRequests[$index] ?? null) === $sequence){
+			return false;
+		}
+		$this->virtualRequests[$index] = $sequence;
+		$this->latestVirtualRequest = max($this->latestVirtualRequest, $sequence);
+		return true;
+	}
+
+	public function hasRecordedVirtualRequest(int $id) : bool{
+		if($id >= 0 || $id < -Limits::INT32_MAX || ($id & 1) === 0){
+			return false;
+		}
+		$sequence = (-$id + 1) >> 1;
+		return ($this->virtualRequests[$sequence % self::VIRTUAL_REQUEST_HISTORY] ?? null) === $sequence;
+	}
+
+	public function isProcessingStackRequests() : bool{
+		return $this->processingStackRequests;
+	}
+
+	public function beginStackRequestBatch() : void{
+		$this->processingStackRequests = true;
+	}
+
+	public function endStackRequestBatch() : void{
+		$this->processingStackRequests = false;
+		$this->flushVirtualClose();
+		$this->openPendingWindow();
+	}
+
 	private function addPredictedSlotChangeInternal(InventoryWindow $window, int $slot, ItemStack $item) : void{
 		$entry = $this->getEntry($window->getInventory());
 		//a window that isn't ours, or was closed in the meantime, has nothing on the client to predict
@@ -351,12 +436,19 @@ class InventoryManager implements InventoryListener{
 	 *
 	 * @phpstan-param \Closure() : void $func
 	 */
-	private function openWindowDeferred(\Closure $func) : void{
-		if($this->pendingCloseWindowId !== null){
-			$this->session->getLogger()->debug("Deferring opening of new window, waiting for close ack of window $this->pendingCloseWindowId");
+	private function openWindowDeferred(\Closure $func, bool $virtual = false) : void{
+		if($this->pendingCloseWindowId !== null || $this->pendingVirtualCloseId !== null || ($virtual && $this->processingStackRequests)){
 			$this->pendingOpenWindowCallback = $func;
 		}else{
 			$func();
+		}
+	}
+
+	private function openPendingWindow() : void{
+		if(!$this->processingStackRequests && $this->pendingCloseWindowId === null && $this->pendingVirtualCloseId === null && $this->pendingOpenWindowCallback !== null){
+			$callback = $this->pendingOpenWindowCallback;
+			$this->pendingOpenWindowCallback = null;
+			$callback();
 		}
 	}
 
@@ -384,6 +476,10 @@ class InventoryManager implements InventoryListener{
 		$this->openWindowDeferred(function() use ($window) : void{
 			if($this->player->getCurrentWindow() !== $window){
 				//replaced or closed while we were waiting for the client to close the previous window
+				return;
+			}
+			if($window instanceof VirtualInventoryWindow){
+				$this->openVirtualWindow($window);
 				return;
 			}
 			if(($slotMap = $this->createComplexSlotMapping($window)) !== null){
@@ -414,7 +510,31 @@ class InventoryManager implements InventoryListener{
 				}
 			}
 			throw new \LogicException("Unsupported inventory type");
-		});
+		}, $window instanceof VirtualInventoryWindow);
+	}
+
+	private function openVirtualWindow(VirtualInventoryWindow $window) : void{
+		if(!$this->session->canOpenVirtualInventory()){
+			$this->player->closeVirtualInventoryWindow($window, VirtualContainerCloseCause::CLIENT_NOT_READY);
+			return;
+		}
+		$id = $this->addDynamic($window);
+		$this->currentWindowType = WindowTypes::VIRTUAL_CONTAINER;
+		$sessionId = $this->virtualSessionId = $this->nextVirtualSessionId++;
+		try{
+			$contents = $this->createStackWrappers($this->entries[spl_object_id($window->getInventory())]);
+			$sent = $this->session->sendDataPacketIf(
+				VirtualContainerOpenPacket::create($id, $sessionId, $window->getTitle(), $contents),
+				fn() => $this->virtualSessionId === $sessionId && !$window->isClosing()
+			);
+			if($this->virtualSessionId === $sessionId){
+				$this->virtualOpenSent = $sent;
+			}
+		}finally{
+			if(!$this->virtualOpenSent && $this->virtualSessionId === $sessionId){
+				$this->player->closeVirtualInventoryWindow($window, VirtualContainerCloseCause::UI_CANCELLED);
+			}
+		}
 	}
 
 	/** @phpstan-return ObjectSet<ContainerOpenClosure> */
@@ -474,6 +594,18 @@ class InventoryManager implements InventoryListener{
 	public function onCurrentWindowRemove() : void{
 		//a window still waiting on a close ack was closed server-side before it opened
 		$this->pendingOpenWindowCallback = null;
+		if($this->virtualSessionId !== null){
+			$sessionId = $this->virtualSessionId;
+			$this->virtualSessionId = null;
+			$this->currentWindowType = WindowTypes::CONTAINER;
+			$this->remove($this->lastInventoryNetworkId);
+			if($this->virtualOpenSent){
+				$this->virtualOpenSent = false;
+				$this->pendingVirtualCloseId = $sessionId;
+				$this->flushVirtualClose();
+			}
+			return;
+		}
 		if(isset($this->networkIdToWindowMap[$this->lastInventoryNetworkId])){
 			$this->remove($this->lastInventoryNetworkId);
 			if($this->pendingCloseWindowId !== null){
@@ -486,6 +618,9 @@ class InventoryManager implements InventoryListener{
 	}
 
 	public function onClientRemoveWindow(int $id) : void{
+		if($this->virtualSessionId !== null || $this->pendingVirtualCloseId !== null){
+			return;
+		}
 		if(Binary::signByte($id) === ContainerIds::NONE){ //TODO: REMOVE signByte() once BedrockProtocol + ext-encoding are implemented
 			//TODO: HACK! Since 1.21.100 (and probably earlier), the client will send -1 to close windows that it can't
 			//view for some reason, e.g. if the chat window was already open. This is pretty awkward, since it means
@@ -510,13 +645,58 @@ class InventoryManager implements InventoryListener{
 
 		if($this->pendingCloseWindowId === $id){
 			$this->pendingCloseWindowId = null;
-			if($this->pendingOpenWindowCallback !== null){
-				$this->session->getLogger()->debug("Opening deferred window after close ack of window $id");
-				$callback = $this->pendingOpenWindowCallback;
-				$this->pendingOpenWindowCallback = null;
-				$callback();
-			}
+			$this->openPendingWindow();
 		}
+	}
+
+	public function onClientVirtualClose(VirtualContainerClosePacket $packet) : void{
+		$id = $packet->getSessionId();
+		$cause = $packet->getCause();
+		if($packet->getKind() !== VirtualContainerCloseRequestKind::CLOSED ||
+			($cause === VirtualContainerCloseCause::SERVER_REQUESTED && !$this->virtualCloseRequested)){
+			return;
+		}
+		if($id === $this->pendingVirtualCloseId){
+			$this->virtualClosedByClient = true;
+			$this->flushVirtualClose();
+		}elseif($id === $this->virtualSessionId && ($window = $this->getVirtualWindow()) !== null){
+			$this->virtualClosedByClient = true;
+			$this->player->closeVirtualInventoryWindow($window, $cause);
+		}
+	}
+
+	private function flushVirtualClose() : void{
+		$id = $this->pendingVirtualCloseId;
+		if($id === null || $this->processingStackRequests || $this->flushingVirtualClose || !$this->session->isConnected()){
+			return;
+		}
+
+		$this->flushingVirtualClose = true;
+		try{
+			if(!$this->virtualClosedByClient && !$this->virtualCloseRequested){
+				$this->virtualCloseRequested = $this->session->sendDataPacketIf(
+					VirtualContainerClosePacket::create($id, VirtualContainerCloseRequestKind::REQUEST, VirtualContainerCloseCause::SERVER_REQUESTED),
+					fn() => $this->shouldRequestVirtualClose($id)
+				);
+			}
+			if($this->virtualClosedByClient){
+				$this->flushPendingUpdates();
+			}
+			if($this->virtualClosedByClient && $this->session->sendDataPacketIf(
+				VirtualContainerClosePacket::create($id, VirtualContainerCloseRequestKind::CONFIRMED, VirtualContainerCloseCause::UNKNOWN),
+				fn() => $this->pendingVirtualCloseId === $id
+			)){
+				$this->pendingVirtualCloseId = null;
+				$this->virtualClosedByClient = $this->virtualCloseRequested = false;
+			}
+		}finally{
+			$this->flushingVirtualClose = false;
+		}
+		$this->openPendingWindow();
+	}
+
+	private function shouldRequestVirtualClose(int $id) : bool{
+		return $this->pendingVirtualCloseId === $id && !$this->virtualClosedByClient;
 	}
 
 	/**
@@ -595,6 +775,14 @@ class InventoryManager implements InventoryListener{
 		unset($inventoryEntry->predictions[$slot]);
 	}
 
+	public function reconcileStackRequestSlot(InventoryWindow $window, int $slot) : void{
+		$inventory = $window->getInventory();
+		$entry = $this->getEntry($inventory);
+		if($entry !== null && $entry->window === $window && isset($entry->itemStackInfos[$slot])){
+			$entry->pendingSyncs[$slot] ??= $this->session->getTypeConverter()->coreItemStackToNet($inventory->getItem($slot));
+		}
+	}
+
 	private function sendInventorySlotPackets(int $windowId, int $netSlot, ItemStackWrapper $itemStackWrapper) : void{
 		/*
 		 * TODO: HACK!
@@ -661,13 +849,22 @@ class InventoryManager implements InventoryListener{
 		if($entry->complexSlotMap !== null){
 			$windowId = ContainerIds::UI;
 			$netSlot = $entry->complexSlotMap->mapCoreToNet($slot) ?? throw new AssumptionFailedError("We already have an ItemStackInfo, so this should not be null");
+		}elseif($entry->window instanceof VirtualInventoryWindow){
+			$windowId = $this->lastInventoryNetworkId;
+			$netSlot = $slot;
 		}else{
 			$windowId = $this->getWindowId($entry->window) ?? throw new AssumptionFailedError("We already have an ItemStackInfo, so this should not be null");
 			$netSlot = $slot;
 		}
 
 		$itemStackWrapper = new ItemStackWrapper($itemStackInfo->getStackId(), $itemStack);
-		if($windowId === ContainerIds::OFFHAND){
+		unset($entry->predictions[$slot], $entry->pendingSyncs[$slot]);
+		if($entry->window instanceof VirtualInventoryWindow){
+			$this->session->sendDataPacketIf(
+				InventorySlotPacket::create($windowId, $netSlot, new FullContainerName(ContainerUIIds::VIRTUAL_CONTAINER), null, $itemStackWrapper),
+				fn() => $this->getVirtualWindow() === $entry->window
+			);
+		}elseif($windowId === ContainerIds::OFFHAND){
 			//TODO: HACK!
 			//The client may sometimes ignore the InventorySlotPacket for the offhand slot.
 			//This can cause a lot of problems (totems, arrows, and more...).
@@ -677,7 +874,18 @@ class InventoryManager implements InventoryListener{
 		}else{
 			$this->sendInventorySlotPackets($windowId, $netSlot, $itemStackWrapper);
 		}
-		unset($entry->predictions[$slot], $entry->pendingSyncs[$slot]);
+	}
+
+	/** @return list<ItemStackWrapper> */
+	private function createStackWrappers(InventoryManagerEntry $entry) : array{
+		$contents = [];
+		$typeConverter = $this->session->getTypeConverter();
+		foreach($entry->window->getInventory()->getContents(true) as $slot => $item){
+			$itemStack = $typeConverter->coreItemStackToNet($item);
+			$info = $this->trackItemStack($entry, $slot, $itemStack, null);
+			$contents[] = new ItemStackWrapper($info->getStackId(), $itemStack);
+		}
+		return $contents;
 	}
 
 	public function syncContents(Inventory $inventory) : void{
@@ -695,14 +903,13 @@ class InventoryManager implements InventoryListener{
 		if($windowId !== null){
 			$entry->predictions = [];
 			$entry->pendingSyncs = [];
-			$contents = [];
-			$typeConverter = $this->session->getTypeConverter();
-			foreach($inventory->getContents(true) as $slot => $item){
-				$itemStack = $typeConverter->coreItemStackToNet($item);
-				$info = $this->trackItemStack($entry, $slot, $itemStack, null);
-				$contents[] = new ItemStackWrapper($info->getStackId(), $itemStack);
-			}
-			if($entry->complexSlotMap !== null){
+			$contents = $this->createStackWrappers($entry);
+			if($entry->window instanceof VirtualInventoryWindow){
+				$this->session->sendDataPacketIf(
+					InventoryContentPacket::create($windowId, $contents, new FullContainerName(ContainerUIIds::VIRTUAL_CONTAINER), new ItemStackWrapper(0, ItemStack::null())),
+					fn() => $this->getVirtualWindow() === $entry->window
+				);
+			}elseif($entry->complexSlotMap !== null){
 				foreach($contents as $slotId => $info){
 					$packetSlot = $entry->complexSlotMap->mapCoreToNet($slotId) ?? null;
 					if($packetSlot === null){
@@ -756,9 +963,10 @@ class InventoryManager implements InventoryListener{
 				}
 				$inventory = $entry->window->getInventory();
 				foreach($entry->pendingSyncs as $slot => $itemStack){
-					$this->syncSlot($inventory, $slot, $itemStack);
+					if($this->getEntry($inventory) === $entry && ($entry->pendingSyncs[$slot] ?? null) === $itemStack){
+						$this->syncSlot($inventory, $slot, $itemStack);
+					}
 				}
-				$entry->pendingSyncs = [];
 			}
 		}
 	}

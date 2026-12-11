@@ -27,6 +27,8 @@ use quark\event\inventory\InventoryTransactionEvent;
 use quark\inventory\CombinedInventoryProxy;
 use quark\inventory\transaction\action\InventoryAction;
 use quark\inventory\transaction\action\SlotChangeAction;
+use quark\inventory\VirtualInventory;
+use quark\inventory\VirtualInventoryWindow;
 use quark\item\Item;
 use quark\player\InventoryWindow;
 use quark\player\Player;
@@ -318,14 +320,31 @@ class InventoryTransaction{
 		$this->validate();
 
 		$inventories = [];
+		$virtual = false;
 		foreach($this->actions as $action){
 			if($action instanceof SlotChangeAction){
 				$inventory = $action->getInventory();
 				if($inventory instanceof CombinedInventoryProxy){
 					$inventory = $inventory->getBackingInventory($action->getSlot(), $localSlot);
 				}
+				if($inventory instanceof VirtualInventory){
+					$virtual = true;
+					$window = $action->getInventoryWindow();
+					if(!$window instanceof VirtualInventoryWindow || $window->isClosing() ||
+						!$inventory->canEditSlot($this->source, $action->getSlot())){
+						throw new TransactionValidationException("The virtual inventory slot cannot be edited");
+					}
+				}
 				$id = spl_object_id($inventory);
 				$inventories[$id] ??= [$inventory, $inventory->getListeners()->toArray()];
+			}
+		}
+		if($virtual){
+			// A slot validator can call plugin code. Recheck original items after the last validator returns.
+			foreach($this->actions as $action){
+				if($action instanceof SlotChangeAction){
+					$action->validateSource($this->source);
+				}
 			}
 		}
 		foreach($inventories as [$inventory, $listeners]){

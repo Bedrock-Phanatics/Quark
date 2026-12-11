@@ -57,8 +57,12 @@ final class ItemStackResponseBuilder{
 	 * @phpstan-return array{Inventory, int}
 	 */
 	private function getInventoryAndSlot(int $containerInterfaceId, int $slotId) : ?array{
-		[$windowId, $slotId] = ItemStackContainerIdTranslator::translate($containerInterfaceId, $this->inventoryManager->getCurrentWindowId(), $slotId);
-		$windowAndSlot = $this->inventoryManager->locateWindowAndSlot($windowId, $slotId);
+		if($containerInterfaceId === ContainerUIIds::VIRTUAL_CONTAINER){
+			$windowAndSlot = $this->inventoryManager->locateStackRequestSlot($containerInterfaceId, $slotId);
+		}else{
+			[$windowId, $slotId] = ItemStackContainerIdTranslator::translate($containerInterfaceId, $this->inventoryManager->getCurrentWindowId(), $slotId);
+			$windowAndSlot = $this->inventoryManager->locateWindowAndSlot($windowId, $slotId);
+		}
 		if($windowAndSlot === null){
 			return null;
 		}

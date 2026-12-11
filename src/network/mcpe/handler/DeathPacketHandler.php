@@ -25,16 +25,23 @@ namespace quark\network\mcpe\handler;
 
 use pocketmine\network\mcpe\protocol\ContainerClosePacket;
 use pocketmine\network\mcpe\protocol\DeathInfoPacket;
+use pocketmine\network\mcpe\protocol\ItemStackRequestPacket;
+use pocketmine\network\mcpe\protocol\ItemStackResponsePacket;
 use pocketmine\network\mcpe\protocol\NetworkStackLatencyPacket;
 use pocketmine\network\mcpe\protocol\PlayerActionPacket;
+use pocketmine\network\mcpe\protocol\PlayerAuthInputPacket;
 use pocketmine\network\mcpe\protocol\RespawnPacket;
 use pocketmine\network\mcpe\protocol\ServerboundLoadingScreenPacket;
 use pocketmine\network\mcpe\protocol\types\hud\LoadingScreenType;
+use pocketmine\network\mcpe\protocol\types\inventory\WindowTypes;
 use pocketmine\network\mcpe\protocol\types\PlayerAction;
+use pocketmine\network\mcpe\protocol\VirtualContainerClosePacket;
 use quark\lang\Translatable;
 use quark\network\mcpe\InventoryManager;
 use quark\network\mcpe\NetworkSession;
+use quark\network\PacketHandlingException;
 use quark\player\Player;
+use function count;
 
 #[SilentDiscard(NetworkStackLatencyPacket::class, comment: "A probe reply may arrive after death")]
 class DeathPacketHandler extends PacketHandler{
@@ -84,7 +91,40 @@ class DeathPacketHandler extends PacketHandler{
 	}
 
 	public function handleContainerClose(ContainerClosePacket $packet) : bool{
-		$this->inventoryManager->onClientRemoveWindow($packet->windowId);
+		if($packet->windowType !== WindowTypes::VIRTUAL_CONTAINER){
+			$this->inventoryManager->onClientRemoveWindow($packet->windowId);
+		}
+		return true;
+	}
+
+	public function handleVirtualContainerClose(VirtualContainerClosePacket $packet) : bool{
+		$this->inventoryManager->onClientVirtualClose($packet);
+		return true;
+	}
+
+	public function handleItemStackRequest(ItemStackRequestPacket $packet) : bool{
+		if(!$this->inventoryManager->isClosingVirtualWindow()){
+			return true;
+		}
+		$requests = $packet->getRequests();
+		if(count($requests) > InGamePacketHandler::MAX_ITEM_STACK_REQUESTS){
+			throw PacketHandlingException::limit("Too many requests in ItemStackRequestPacket", count($requests), InGamePacketHandler::MAX_ITEM_STACK_REQUESTS);
+		}
+		$responses = [];
+		foreach($requests as $request){
+			$this->inventoryManager->recordVirtualRequest($request->getRequestId());
+			$responses[] = ItemStackResponseBuilder::error($request->getRequestId());
+		}
+		$this->session->sendDataPacket(ItemStackResponsePacket::create($responses));
+		return true;
+	}
+
+	public function handlePlayerAuthInput(PlayerAuthInputPacket $packet) : bool{
+		$request = $packet->getItemStackRequest();
+		if($request !== null && $this->inventoryManager->isClosingVirtualWindow()){
+			$this->inventoryManager->recordVirtualRequest($request->getRequestId());
+			$this->session->sendDataPacket(ItemStackResponsePacket::create([ItemStackResponseBuilder::error($request->getRequestId())]));
+		}
 		return true;
 	}
 

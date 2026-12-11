@@ -34,6 +34,8 @@ use pocketmine\network\mcpe\protocol\BookEditPacket;
 use pocketmine\network\mcpe\protocol\ClientCameraAimAssistPacket;
 use pocketmine\network\mcpe\protocol\CommandRequestPacket;
 use pocketmine\network\mcpe\protocol\ContainerClosePacket;
+use pocketmine\network\mcpe\protocol\VirtualContainerClosePacket;
+use pocketmine\network\mcpe\protocol\types\inventory\WindowTypes;
 use pocketmine\network\mcpe\protocol\EmotePacket;
 use pocketmine\network\mcpe\protocol\InteractPacket;
 use pocketmine\network\mcpe\protocol\InventoryTransactionPacket;
@@ -253,6 +255,21 @@ class InGamePacketHandler extends PacketHandler{
 	}
 
 	public function handlePlayerAuthInput(PlayerAuthInputPacket $packet) : bool{
+		if($packet->getItemStackRequest() === null || $this->session->isChangingDimension()){
+			return $this->handleAuthInput($packet);
+		}
+		if($this->inventoryManager->isProcessingStackRequests()){
+			return true;
+		}
+		$this->inventoryManager->beginStackRequestBatch();
+		try{
+			return $this->handleAuthInput($packet);
+		}finally{
+			$this->inventoryManager->endStackRequestBatch();
+		}
+	}
+
+	private function handleAuthInput(PlayerAuthInputPacket $packet) : bool{
 		self::validateAuthInput($packet);
 		if($this->pendingSkin !== null && hrtime(true) >= $this->nextSkinChangeNs){
 			$this->changeSkin($this->pendingSkin);
@@ -461,7 +478,7 @@ class InGamePacketHandler extends PacketHandler{
 		return $result;
 	}
 
-	private function executeInventoryTransaction(InventoryTransaction $transaction, int $requestId) : bool{
+	private function executeInventoryTransaction(InventoryTransaction $transaction, int $requestId, bool $virtual = false) : bool{
 		$this->player->setUsingItem(false);
 
 		$this->inventoryManager->setCurrentItemStackRequestId($requestId);
@@ -469,7 +486,9 @@ class InGamePacketHandler extends PacketHandler{
 		try{
 			$transaction->execute();
 		}catch(TransactionValidationException $e){
-			$this->inventoryManager->requestSyncAll();
+			if(!$virtual){
+				$this->inventoryManager->requestSyncAll();
+			}
 			$logger = $this->session->getLogger();
 			$logger->debug("Invalid inventory transaction $requestId: " . $e->getMessage());
 
@@ -729,6 +748,10 @@ class InGamePacketHandler extends PacketHandler{
 			//nTakeActionsTotal = floor(64 / nResults) + max(1, 64 % nResults) + ((nResults * nItemsRequiredFor1Craft) - (n64Stacks * 64))
 			throw new PacketHandlingException("Too many actions in ItemStackRequest");
 		}
+		if($this->inventoryManager->isClosingVirtualWindow()){
+			$this->inventoryManager->recordVirtualRequest($request->getRequestId());
+			return null;
+		}
 		if($this->session->isChangingDimension()){
 			return null;
 		}
@@ -737,34 +760,50 @@ class InGamePacketHandler extends PacketHandler{
 			//nothing else closes a window whose block is out of reach or gone, so this request must not reach it
 			$this->player->removeCurrentWindow();
 		}
-		$executor = new ItemStackRequestExecutor($this->player, $this->inventoryManager, $request);
+		$virtualWindow = $this->inventoryManager->getVirtualWindow();
+		if($virtualWindow === null ?
+			$this->inventoryManager->hasRecordedVirtualRequest($request->getRequestId()) :
+			!$this->inventoryManager->recordVirtualRequest($request->getRequestId())){
+			return null;
+		}
+		$executor = new ItemStackRequestExecutor($this->player, $this->inventoryManager, $request, $virtualWindow);
 		try{
 			$transaction = $executor->generateInventoryTransaction();
-			if($transaction !== null){
-				$result = $this->executeInventoryTransaction($transaction, $request->getRequestId());
-			}else{
-				$result = true; //predictions only, just send responses
+			if(!$executor->allowVirtualInteraction($transaction)){
+				return null;
 			}
-		}catch(ItemStackRequestProcessException $e){
+			$result = $transaction === null || $this->executeInventoryTransaction($transaction, $request->getRequestId(), $virtualWindow !== null);
+		}catch(ItemStackRequestProcessException|TransactionValidationException $e){
 			$result = false;
 			$this->session->getLogger()->debug("ItemStackRequest #" . $request->getRequestId() . " failed: " . $e->getMessage());
-			$this->session->getLogger()->debug(implode("\n", Utils::printableExceptionInfo($e)));
-			$this->inventoryManager->requestSyncAll();
+			if($virtualWindow === null && !$executor->hasClosedVirtualReference()){
+				$this->inventoryManager->requestSyncAll();
+			}
+		}
+		if(!$result && $virtualWindow !== null){
+			$executor->reconcileVirtualRequest();
 		}
 
 		return $result ? $executor->getItemStackResponseBuilder() : null;
 	}
 
 	public function handleItemStackRequest(ItemStackRequestPacket $packet) : bool{
-		$responses = [];
 		if(count($packet->getRequests()) > self::MAX_ITEM_STACK_REQUESTS){
 			throw PacketHandlingException::limit("Too many requests in ItemStackRequestPacket", count($packet->getRequests()), self::MAX_ITEM_STACK_REQUESTS);
 		}
-		foreach($packet->getRequests() as $request){
-			$responses[] = $this->handleSingleItemStackRequest($request)?->build() ?? new ItemStackResponse(ItemStackResponse::RESULT_ERROR, $request->getRequestId(), null);
+		if($this->inventoryManager->isProcessingStackRequests()){
+			return true;
 		}
-
-		$this->session->sendDataPacket(ItemStackResponsePacket::create($responses));
+		$this->inventoryManager->beginStackRequestBatch();
+		try{
+			$responses = [];
+			foreach($packet->getRequests() as $request){
+				$responses[] = $this->handleSingleItemStackRequest($request)?->build() ?? ItemStackResponseBuilder::error($request->getRequestId());
+			}
+			$this->session->sendDataPacket(ItemStackResponsePacket::create($responses));
+		}finally{
+			$this->inventoryManager->endStackRequestBatch();
+		}
 
 		return true;
 	}
@@ -907,7 +946,14 @@ class InGamePacketHandler extends PacketHandler{
 	}
 
 	public function handleContainerClose(ContainerClosePacket $packet) : bool{
-		$this->inventoryManager->onClientRemoveWindow($packet->windowId);
+		if($packet->windowType !== WindowTypes::VIRTUAL_CONTAINER){
+			$this->inventoryManager->onClientRemoveWindow($packet->windowId);
+		}
+		return true;
+	}
+
+	public function handleVirtualContainerClose(VirtualContainerClosePacket $packet) : bool{
+		$this->inventoryManager->onClientVirtualClose($packet);
 		return true;
 	}
 

@@ -35,6 +35,43 @@ The client renders block windows at the given position, so a block must exist th
 
 Several players can view the same inventory at once. `Inventory->getViewers()` returns everyone with a window open on it, and `Inventory->removeAllWindows()` closes all of them. Container tiles do this when they're destroyed.
 
+## Native virtual inventories
+
+`quark\inventory\VirtualInventory` opens a Bedrock chest-style screen with 1–54 slots and a title of up to 256 bytes. Quark requires negotiated protocol 2259 or newer for this API. A virtual inventory can be shown to several players, each with their own title and cursor. Reads and writes follow the usual inventory item ownership rules.
+
+```php
+use quark\inventory\VirtualInventory;
+use quark\inventory\VirtualInventoryInteraction;
+use quark\item\VanillaItems;
+
+$menu = VirtualInventory::create(27, "Warp selector", $plugin);
+$menu->setItems([
+    4 => VanillaItems::COMPASS()->setCustomName("Spawn"),
+    13 => VanillaItems::PAPER()->setCustomName("Market"),
+]);
+
+$menu->setInteractionCallback(function(VirtualInventoryInteraction $click) use ($warpService) : bool{
+    $player = $click->getPlayer();
+    $slots = $click->getSlots();
+    if($slots === [4] && $warpService->mayWarpToSpawn($player)){
+        $warpService->warpToSpawn($player);
+    }
+    return false;
+});
+
+$menu->open($player, "Choose a destination");
+```
+
+The default is read-only. Use `setEditable()` to allow transactions, and `setSlotLocked($slot)` to block changes to selected slots. An editable window can move items between its slots, the cursor, and the player's main inventory and hotbar. Standard slot validators can restrict which items a slot accepts. Use `setItem()` for one slot, `setItems()` for a sparse batch, and `setContents()` to replace the entire inventory. Updates send only dirty slots during normal synchronization.
+
+The interaction callback runs at most once per validated stack request with a change to the virtual inventory. `getSlots()` returns the virtual slots touched by the proposal. `getActions()` returns the server-derived before and after items and the corresponding windows and slots. A drop has a null window and slot. Each item returned by the callback API is a copy. Use server-owned slot configuration and current player eligibility to choose rewards, destinations, or prices. A read-only or locked proposal is denied even if the callback returns true. In editable mode, return true to continue to the normal `InventoryTransactionEvent` and pre-execution validation. Returning false, throwing, or closing the window in the callback rejects the proposal. The callback runs before commit, so side effects performed in it are the caller's responsibility.
+
+`open()` returning true means Quark accepted the window. The remote screen may still be closing a previous window or unable to open. Bedrock sends only a close outcome if it cannot show the screen. `getViewers()` includes accepted windows waiting for the preceding close handshake. An unchanged title on the same open inventory is idempotent. To change a viewer's title, call `open()` with the new title. Quark closes the old view and waits for its transport handshake before showing the replacement.
+
+`close($player)` and `closeAll()` detach the logical view. Quark returns the player's cursor items to their inventory and drops any overflow. The virtual inventory retains its contents. The `InventoryCloseEvent` runs after detachment, followed by the callback registered with `setCloseCallback()`. It receives the player and a `VirtualContainerCloseCause`. The callback is local and may run before the transport close completes. Requests that arrive while a close is pending receive errors. Quark queues their responses before the close confirmation. Disconnect, death and teleport use the player's window cleanup, and passing an enabled plugin as the owner closes its views on disable. The disabled owner's virtual callbacks are skipped.
+
+Bedrock identifies open and close packets with a connection-scoped session ID. Stack requests identify slots by container and stack ID. Quark uses ordered close handling, fresh stack IDs, and bounded request ID tracking to reject stale traffic. An empty slot uses stack ID zero on every opening. A newly numbered request that otherwise matches the current open inventory is evaluated as a current interaction. Quark holds at most one deferred open per connection. A client that stops responding to the close handshake leaves the next open deferred until the handshake completes or the connection ends.
+
 ## Window types
 
 | Window | Used for |
