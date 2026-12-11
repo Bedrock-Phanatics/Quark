@@ -50,14 +50,15 @@ final class SessionStartPacketHandler extends PacketHandler{
 		}
 
 		//TODO: we're filling in the defaults to get pre-1.19.30 behaviour back for now, but we should explore the new options in the future
-		if($this->session->sendDataPacket(NetworkSettingsPacket::create(
+		$settings = NetworkSettingsPacket::create(
 			NetworkSettingsPacket::COMPRESS_EVERYTHING,
 			$this->session->getCompressor()->getNetworkType(),
 			false,
 			0,
 			0,
 			$this->recoveryProfile
-		))){
+		);
+		if($this->session->sendDataPacketGroup([$settings], fn() : bool => $this->session->getHandler() === $this)){
 			($this->onSuccess)();
 		}
 

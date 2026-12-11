@@ -26,7 +26,9 @@ namespace quark\network\mcpe;
 use PHPUnit\Framework\TestCase;
 use pocketmine\network\mcpe\protocol\ChunkRadiusUpdatedPacket;
 use pocketmine\network\mcpe\protocol\PlayStatusPacket;
+use pocketmine\network\mcpe\protocol\ProtocolInfo;
 use pocketmine\network\mcpe\protocol\RequestChunkRadiusPacket;
+use pocketmine\network\mcpe\protocol\RequestNetworkSettingsPacket;
 use pocketmine\network\mcpe\protocol\ResourcePacksReadyForValidationPacket;
 use pocketmine\network\mcpe\protocol\SetTimePacket;
 use quark\event\EventPriority;
@@ -35,8 +37,10 @@ use quark\event\RegisteredListener;
 use quark\event\server\DataPacketReceiveEvent;
 use quark\event\server\DataPacketSendEvent;
 use quark\network\mcpe\compression\Compressor;
+use quark\network\mcpe\compression\ZlibCompressor;
 use quark\network\mcpe\handler\PacketHandler;
 use quark\network\mcpe\handler\PacketHandlerInspector;
+use quark\network\mcpe\handler\SessionStartPacketHandler;
 use quark\network\mcpe\protocol\EncodedPacket;
 use quark\plugin\Plugin;
 use quark\pulse\internal\PulseZones;
@@ -167,6 +171,28 @@ final class PacketEventTest extends TestCase{
 			[EncodedPacket::encode(ChunkRadiusUpdatedPacket::create(3)), EncodedPacket::encode(SetTimePacket::create(7))],
 			$this->sendBuffer($session)
 		);
+	}
+
+	public function testRemovingAllPacketsCancelsTheSend() : void{
+		$this->listen(DataPacketSendEvent::class, static function(DataPacketSendEvent $event) : void{
+			$event->setPackets([]);
+		});
+		$session = $this->session();
+		self::assertFalse($session->sendDataPacket(ChunkRadiusUpdatedPacket::create(1)));
+		self::assertSame([], $this->sendBuffer($session));
+	}
+
+	public function testReplacingNetworkSettingsDoesNotAdvanceLogin() : void{
+		$this->listen(DataPacketSendEvent::class, static function(DataPacketSendEvent $event) : void{
+			$event->setPackets([PlayStatusPacket::create(0)]);
+		});
+		$session = $this->session(loggedIn: false);
+		$this->set($session, "compressor", ZlibCompressor::getInstance());
+		$handler = new SessionStartPacketHandler($session, static function() : void{ self::fail("Login advanced without network settings"); });
+		$session->setHandler($handler);
+		self::assertTrue($handler->handleRequestNetworkSettings(RequestNetworkSettingsPacket::create(ProtocolInfo::CURRENT_PROTOCOL)));
+		self::assertSame($handler, $session->getHandler());
+		self::assertSame([], $this->sendBuffer($session));
 	}
 
 	private static function serverbound() : EncodedPacket{

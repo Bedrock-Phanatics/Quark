@@ -344,8 +344,11 @@ class NetworkSession{
 	}
 
 	private function onSessionStartSuccess() : void{
-		$this->logger->debug("Session start handshake completed, awaiting login packet");
 		$this->flushGamePacketQueue();
+		if(!$this->connected){
+			return;
+		}
+		$this->logger->debug("Session start handshake completed, awaiting login packet");
 		$this->enableCompression = true;
 		$this->setHandler(new LoginPacketHandler(
 			$this->server,
@@ -962,14 +965,15 @@ class NetworkSession{
 			if(DataPacketSendEvent::hasHandlers()){
 				$ev = new DataPacketSendEvent([$this], $packets);
 				$ev->call();
-				if($ev->isCancelled()){
+				$packets = $ev->getPackets();
+				if($ev->isCancelled() || $packets === []){
 					return false;
 				}
 				if(!$this->connected || ($condition !== null && !$condition())){
 					return false;
 				}
 				//a plugin may have swapped the packets, so check them again
-				$this->addToSendBuffer($ev->getPackets());
+				$this->addToSendBuffer($packets);
 			}else{
 				if($condition !== null && !$condition()){
 					return false;

@@ -913,9 +913,9 @@ final class PulseNetworkTest extends TestCase{
 	}
 
 	public function testProtocolIsRecordedBeforeCompatibilityRejection() : void{
-		$session = $this->getMockBuilder(NetworkSession::class)->disableOriginalConstructor()->onlyMethods(["disconnectIncompatibleProtocol", "sendDataPacket"])->getMock();
+		$session = $this->getMockBuilder(NetworkSession::class)->disableOriginalConstructor()->onlyMethods(["disconnectIncompatibleProtocol", "sendDataPacketGroup"])->getMock();
 		$session->expects(self::once())->method("disconnectIncompatibleProtocol")->with(1);
-		$session->expects(self::never())->method("sendDataPacket");
+		$session->expects(self::never())->method("sendDataPacketGroup");
 		$capture = Pulse::start();
 		$handler = new SessionStartPacketHandler($session, static function() : void{ self::fail("Incompatible protocol accepted"); });
 		self::assertTrue($handler->handleRequestNetworkSettings(RequestNetworkSettingsPacket::create(1)));
@@ -926,8 +926,8 @@ final class PulseNetworkTest extends TestCase{
 	public function testNetworkSettingsAdvertiseTheTransportRecoveryProfile() : void{
 		$session = $this->createMock(NetworkSession::class);
 		$session->method("getCompressor")->willReturn(ZlibCompressor::getInstance());
-		$session->expects(self::once())->method("sendDataPacket")->with(self::callback(
-			static fn(NetworkSettingsPacket $packet) : bool => $packet->getRecoveryProfile() === SCTPRecoveryProfile::BALANCED
+		$session->expects(self::once())->method("sendDataPacketGroup")->with(self::callback(
+			static fn(array $packets) : bool => count($packets) === 1 && $packets[0] instanceof NetworkSettingsPacket && $packets[0]->getRecoveryProfile() === SCTPRecoveryProfile::BALANCED
 		))->willReturn(true);
 		$started = false;
 		$handler = new SessionStartPacketHandler($session, static function() use (&$started) : void{ $started = true; }, SCTPRecoveryProfile::BALANCED);
@@ -938,7 +938,7 @@ final class PulseNetworkTest extends TestCase{
 	public function testNetworkSettingsCancellationDoesNotAdvanceLogin() : void{
 		$session = $this->createMock(NetworkSession::class);
 		$session->method("getCompressor")->willReturn(ZlibCompressor::getInstance());
-		$session->expects(self::once())->method("sendDataPacket")->willReturn(false);
+		$session->expects(self::once())->method("sendDataPacketGroup")->willReturn(false);
 		$handler = new SessionStartPacketHandler($session, static function() : void{ self::fail("Login advanced without network settings"); });
 		self::assertTrue($handler->handleRequestNetworkSettings(RequestNetworkSettingsPacket::create(ProtocolInfo::CURRENT_PROTOCOL)));
 	}

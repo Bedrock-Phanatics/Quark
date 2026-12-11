@@ -103,6 +103,13 @@ final class ResourcePacksPacketHandlerTest extends TestCase{
 		);
 	}
 
+	public function testCannotCompleteWithoutTheStack() : void{
+		$handler = $this->handler($this->session());
+		$handler->setUp();
+		$this->expectException(PacketHandlingException::class);
+		$handler->handleResourcePackClientResponse(ResourcePackClientResponsePacket::create(ResourcePackClientResponseStatus::COMPLETED, []));
+	}
+
 	public function testEachChunkWaitsForThePreviousReceipt() : void{
 		/** @var list<Deferred<null>> $receipts */
 		$receipts = [];
