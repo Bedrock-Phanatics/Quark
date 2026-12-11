@@ -60,7 +60,9 @@ use const SOL_UDP;
  * or running on a different port than Query.
  */
 final class DedicatedQueryNetworkInterface implements AdvancedNetworkInterface{
-	private \Socket $socket;
+	private const int MAX_RECEIVE_ATTEMPTS_PER_TICK = 64;
+
+	private ?\Socket $socket;
 	private Network $network;
 	/**
 	 * @var int[] address => timeout time
@@ -87,6 +89,13 @@ final class DedicatedQueryNetworkInterface implements AdvancedNetworkInterface{
 	}
 
 	public function start() : void{
+		if($this->socket === null){
+			throw new \LogicException("Query socket is closed");
+		}
+		if(!@socket_set_nonblock($this->socket)){
+			$error = socket_last_error($this->socket);
+			throw new \RuntimeException("Failed to make query socket nonblocking: " . trim(socket_strerror($error)), $error);
+		}
 		if(!@socket_bind($this->socket, $this->ip, $this->port)){
 			$error = socket_last_error($this->socket);
 			if($error === SOCKET_EADDRINUSE){ //platform error messages aren't consistent
@@ -94,7 +103,6 @@ final class DedicatedQueryNetworkInterface implements AdvancedNetworkInterface{
 			}
 			throw new \RuntimeException("Failed to bind to $this->ip $this->port: " . trim(socket_strerror($error)), $error);
 		}
-		socket_set_nonblock($this->socket);
 		$this->logger->info("Running on $this->ip $this->port");
 	}
 
@@ -103,34 +111,38 @@ final class DedicatedQueryNetworkInterface implements AdvancedNetworkInterface{
 	}
 
 	public function tick() : void{
-		$r = [$this->socket];
-		$w = null;
-		$e = null;
-		if(@socket_select($r, $w, $e, 0, 0) === 1){
-			$address = "";
-			$port = 0;
-			$buffer = "";
-			while(true){
-				$bytes = @socket_recvfrom($this->socket, $buffer, 65535, 0, $address, $port);
-				if($bytes !== false){
-					if(isset($this->blockedIps[$address]) && $this->blockedIps[$address] > time()){
-						$this->logger->debug("Dropped packet from banned address $address");
-						continue;
-					}
-					foreach($this->rawPacketPatterns as $pattern){
-						if(preg_match($pattern, $buffer) === 1){
-							$this->network->processRawPacket($this, $address, $port, $buffer);
-							break;
-						}
-					}
-				}else{
-					$errno = socket_last_error($this->socket);
-					if($errno === SOCKET_EWOULDBLOCK){
-						break;
-					}
-					if($errno !== SOCKET_ECONNRESET){ //remote peer disappeared unexpectedly, this might spam like crazy so we don't log it
-						$this->logger->debug("Failed to recv (errno $errno): " . trim(socket_strerror($errno)));
-					}
+		if($this->socket === null){
+			return;
+		}
+		$read = [$this->socket];
+		$write = null;
+		$except = null;
+		if(@socket_select($read, $write, $except, 0, 0) !== 1){
+			return;
+		}
+
+		$address = "";
+		$port = 0;
+		$buffer = "";
+		for($attempt = 0; $attempt < self::MAX_RECEIVE_ATTEMPTS_PER_TICK && $this->socket !== null; ++$attempt){
+			if(@socket_recvfrom($this->socket, $buffer, 65535, 0, $address, $port) === false){
+				$errno = socket_last_error($this->socket);
+				if($errno === SOCKET_ECONNRESET){
+					continue;
+				}
+				if($errno !== SOCKET_EWOULDBLOCK){
+					$this->logger->debug("Failed to recv (errno $errno): " . trim(socket_strerror($errno)));
+				}
+				break;
+			}
+			if(isset($this->blockedIps[$address]) && $this->blockedIps[$address] > time()){
+				$this->logger->debug("Dropped packet from banned address $address");
+				continue;
+			}
+			foreach($this->rawPacketPatterns as $pattern){
+				if(preg_match($pattern, $buffer) === 1){
+					$this->network->processRawPacket($this, $address, $port, $buffer);
+					break;
 				}
 			}
 		}
@@ -149,9 +161,12 @@ final class DedicatedQueryNetworkInterface implements AdvancedNetworkInterface{
 	}
 
 	public function sendRawPacket(string $address, int $port, string $payload) : void{
+		if($this->socket === null){
+			return;
+		}
 		if(@socket_sendto($this->socket, $payload, strlen($payload), 0, $address, $port) === false){
 			$errno = socket_last_error($this->socket);
-			throw new \RuntimeException("Failed to send to $address $port (errno $errno): " . trim(socket_strerror($errno)), $errno);
+			$this->logger->debug("Failed to send to $address $port (errno $errno): " . trim(socket_strerror($errno)));
 		}
 	}
 
@@ -160,6 +175,9 @@ final class DedicatedQueryNetworkInterface implements AdvancedNetworkInterface{
 	}
 
 	public function shutdown() : void{
-		@socket_close($this->socket);
+		if($this->socket !== null){
+			socket_close($this->socket);
+			$this->socket = null;
+		}
 	}
 }
