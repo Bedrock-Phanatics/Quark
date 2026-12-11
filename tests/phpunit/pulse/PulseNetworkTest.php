@@ -29,8 +29,10 @@ use pmmp\encoding\ByteBufferWriter;
 use pmmp\encoding\VarInt;
 use pocketmine\network\mcpe\protocol\InventoryTransactionPacket;
 use pocketmine\network\mcpe\protocol\ItemStackRequestPacket;
+use pocketmine\network\mcpe\protocol\NetworkSettingsPacket;
 use pocketmine\network\mcpe\protocol\PacketDecodeException;
 use pocketmine\network\mcpe\protocol\PlayerAuthInputPacket;
+use pocketmine\network\mcpe\protocol\ProtocolInfo;
 use pocketmine\network\mcpe\protocol\RequestNetworkSettingsPacket;
 use pocketmine\network\mcpe\protocol\serializer\BitSet;
 use pocketmine\network\mcpe\protocol\serializer\PacketBatch;
@@ -59,6 +61,7 @@ use pocketmine\network\mcpe\protocol\types\ItemInteractionData;
 use pocketmine\network\mcpe\protocol\types\PlayerAuthInputFlags;
 use pocketmine\network\mcpe\protocol\types\PlayMode;
 use pocketmine\network\mcpe\protocol\types\recipe\RecipeIngredient;
+use pocketmine\network\mcpe\protocol\types\SCTPRecoveryProfile;
 use quark\event\EventPriority;
 use quark\event\HandlerListManager;
 use quark\event\RegisteredListener;
@@ -918,6 +921,26 @@ final class PulseNetworkTest extends TestCase{
 		self::assertTrue($handler->handleRequestNetworkSettings(RequestNetworkSettingsPacket::create(1)));
 		Pulse::stop();
 		self::assertSame(1, $this->network($capture)["sessions"][0][2]);
+	}
+
+	public function testNetworkSettingsAdvertiseTheTransportRecoveryProfile() : void{
+		$session = $this->createMock(NetworkSession::class);
+		$session->method("getCompressor")->willReturn(ZlibCompressor::getInstance());
+		$session->expects(self::once())->method("sendDataPacket")->with(self::callback(
+			static fn(NetworkSettingsPacket $packet) : bool => $packet->getRecoveryProfile() === SCTPRecoveryProfile::BALANCED
+		))->willReturn(true);
+		$started = false;
+		$handler = new SessionStartPacketHandler($session, static function() use (&$started) : void{ $started = true; }, SCTPRecoveryProfile::BALANCED);
+		self::assertTrue($handler->handleRequestNetworkSettings(RequestNetworkSettingsPacket::create(ProtocolInfo::CURRENT_PROTOCOL)));
+		self::assertTrue($started);
+	}
+
+	public function testNetworkSettingsCancellationDoesNotAdvanceLogin() : void{
+		$session = $this->createMock(NetworkSession::class);
+		$session->method("getCompressor")->willReturn(ZlibCompressor::getInstance());
+		$session->expects(self::once())->method("sendDataPacket")->willReturn(false);
+		$handler = new SessionStartPacketHandler($session, static function() : void{ self::fail("Login advanced without network settings"); });
+		self::assertTrue($handler->handleRequestNetworkSettings(RequestNetworkSettingsPacket::create(ProtocolInfo::CURRENT_PROTOCOL)));
 	}
 
 	public function testGameRateAndUnknownPacketsRetainKnownPacketIds() : void{

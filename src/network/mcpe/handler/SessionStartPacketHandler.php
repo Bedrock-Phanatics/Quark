@@ -26,6 +26,7 @@ namespace quark\network\mcpe\handler;
 use pocketmine\network\mcpe\protocol\NetworkSettingsPacket;
 use pocketmine\network\mcpe\protocol\ProtocolInfo;
 use pocketmine\network\mcpe\protocol\RequestNetworkSettingsPacket;
+use pocketmine\network\mcpe\protocol\types\SCTPRecoveryProfile;
 use quark\network\mcpe\NetworkSession;
 
 final class SessionStartPacketHandler extends PacketHandler{
@@ -35,7 +36,8 @@ final class SessionStartPacketHandler extends PacketHandler{
 	 */
 	public function __construct(
 		private NetworkSession $session,
-		private \Closure $onSuccess
+		private \Closure $onSuccess,
+		private SCTPRecoveryProfile $recoveryProfile = SCTPRecoveryProfile::CONSERVATIVE
 	){}
 
 	public function handleRequestNetworkSettings(RequestNetworkSettingsPacket $packet) : bool{
@@ -48,14 +50,16 @@ final class SessionStartPacketHandler extends PacketHandler{
 		}
 
 		//TODO: we're filling in the defaults to get pre-1.19.30 behaviour back for now, but we should explore the new options in the future
-		$this->session->sendDataPacket(NetworkSettingsPacket::create(
+		if($this->session->sendDataPacket(NetworkSettingsPacket::create(
 			NetworkSettingsPacket::COMPRESS_EVERYTHING,
 			$this->session->getCompressor()->getNetworkType(),
 			false,
 			0,
-			0
-		));
-		($this->onSuccess)();
+			0,
+			$this->recoveryProfile
+		))){
+			($this->onSuccess)();
+		}
 
 		return true;
 	}

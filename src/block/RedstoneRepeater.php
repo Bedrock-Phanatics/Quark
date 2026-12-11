@@ -50,11 +50,14 @@ class RedstoneRepeater extends Flowable implements PoweredByRedstone, Horizontal
 	public const MAX_DELAY = 4;
 
 	protected int $delay = self::MIN_DELAY;
+	protected bool $locked = false;
+
 
 	protected function describeBlockOnlyState(RuntimeDataDescriber $w) : void{
 		$w->horizontalFacing($this->facing);
 		$w->boundedIntAuto(self::MIN_DELAY, self::MAX_DELAY, $this->delay);
 		$w->bool($this->powered);
+		$w->bool($this->locked);
 	}
 
 	public function getDelay() : int{ return $this->delay; }
@@ -65,6 +68,14 @@ class RedstoneRepeater extends Flowable implements PoweredByRedstone, Horizontal
 			throw new \InvalidArgumentException("Delay must be in range " . self::MIN_DELAY . " ... " . self::MAX_DELAY);
 		}
 		$this->delay = $delay;
+		return $this;
+	}
+
+	public function getLockedState() : bool{ return $this->locked; }
+
+	/** @return $this */
+	public function setLocked(bool $locked) : self{
+		$this->locked = $locked;
 		return $this;
 	}
 

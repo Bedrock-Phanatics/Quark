@@ -915,13 +915,14 @@ final class CoreConfig{
 			}
 			$choices = match($path){
 				"network.compression.algorithm" => ["zlib", "snappy"],
+				"transport.nethernet.sctp-recovery-profile" => ["conservative", "balanced", "fast"],
 				"redstone.world-policy" => ["all", "allowlist", "blocklist"],
 				"world.format-migration" => ["off", "manual", "automatic"],
 				default => []
 			};
 			$normalized = match($path){
 				"world.format-migration" => $value,
-				"redstone.world-policy" => strtolower(trim($value)),
+				"redstone.world-policy", "transport.nethernet.sctp-recovery-profile" => strtolower(trim($value)),
 				default => strtolower($value)
 			};
 			if($choices !== [] && !in_array($normalized, $choices, true)){

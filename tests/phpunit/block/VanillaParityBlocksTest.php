@@ -39,6 +39,7 @@ use quark\block\tile\StructureBlock as TileStructureBlock;
 use quark\block\tile\Tile;
 use quark\block\tile\TileFactory;
 use quark\block\utils\FrontAndTop;
+use quark\data\bedrock\block\BlockStateData;
 use quark\data\bedrock\block\BlockStateNames;
 use quark\data\bedrock\block\BlockStateSerializeException;
 use quark\item\ItemBlock;
@@ -122,6 +123,21 @@ final class VanillaParityBlocksTest extends TestCase{
 			self::assertTrue($item->equals($back, true, false), "Item round trip failed for $name");
 		}
 		self::assertSame("minecraft:kelp", $serializer->serializeType(VanillaBlocks::KELP()->asItem())->getName());
+	}
+
+	public function testBedrock12660StatesUpgradeWithDefaultProperties() : void{
+		$upgrader = GlobalBlockStateHandlers::getUpgrader()->getBlockStateUpgrader();
+		$serializer = GlobalBlockStateHandlers::getSerializer();
+		foreach([
+			BlockStateNames::LOCKED => VanillaBlocks::REDSTONE_REPEATER()->setPowered(true),
+			BlockStateNames::BOTTOM => VanillaBlocks::SCAFFOLDING()->setStability(3)
+		] as $property => $block){
+			$expected = $serializer->serializeBlock($block);
+			$oldStates = $expected->getStates();
+			unset($oldStates[$property]);
+			$oldState = new BlockStateData($expected->getName(), $oldStates, 0x01153c21);
+			self::assertTrue($expected->equals($upgrader->upgrade($oldState)));
+		}
 	}
 
 	public function testStringAliases() : void{

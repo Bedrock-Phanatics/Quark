@@ -47,7 +47,7 @@ use const MT_RAND_MT19937;
 
 /**
  * Feeds a corpus of valid packets, and seeded mutations of it, through BedrockProtocol the way the server decodes
- * them. The corpus came from protocol-zig, an independent implementation, so it also pins the wire format.
+ * them. The 1.26.60 corpus came from protocol-zig. Additional 1.26.70 packets come from Mojang's wire schemas.
  * Set QUARK_FUZZ_ROUNDS for a longer run and QUARK_FUZZ_SEED for other mutations.
  */
 final class PacketFuzzTest extends TestCase{
@@ -56,8 +56,8 @@ final class PacketFuzzTest extends TestCase{
 	/**
 	 * @return list<string>
 	 */
-	private static function corpus() : array{
-		$lines = file(__DIR__ . "/golden/corpus.txt", FILE_IGNORE_NEW_LINES);
+	private static function corpus(string $file) : array{
+		$lines = file(__DIR__ . "/golden/" . $file, FILE_IGNORE_NEW_LINES);
 		self::assertNotFalse($lines);
 		$packets = [];
 		foreach($lines as $line){
@@ -126,9 +126,14 @@ final class PacketFuzzTest extends TestCase{
 	 * or normalize them when encoding again.
 	 */
 	public function testCorpusDecodesAndEncodesStably() : void{
-		$packets = self::corpus();
+		$packets = self::corpus("corpus.txt");
 		self::assertGreaterThan(300, count($packets));
-		$exact = 0;
+		$currentPackets = self::corpus("corpus-2259.txt");
+		self::assertNotEmpty($currentPackets);
+		foreach($currentPackets as $bytes){
+			self::assertSame(bin2hex($bytes), bin2hex(self::reencode($bytes) ?? ""), "Protocol 2259 fixture does not round-trip exactly");
+		}
+		$exact = count($currentPackets);
 		foreach($packets as $bytes){
 			if(self::roundTrip($bytes) && self::reencode($bytes) === $bytes){
 				++$exact;
@@ -145,7 +150,7 @@ final class PacketFuzzTest extends TestCase{
 		$base = memory_get_usage();
 		$decoded = 0;
 		$rejected = 0;
-		foreach(self::corpus() as $bytes){
+		foreach([...self::corpus("corpus.txt"), ...self::corpus("corpus-2259.txt")] as $bytes){
 			for($i = 0; $i < $rounds; ++$i){
 				$mutated = self::mutate($bytes);
 				for($depth = mt_rand(0, 2); $depth > 0 && $mutated !== ""; --$depth){

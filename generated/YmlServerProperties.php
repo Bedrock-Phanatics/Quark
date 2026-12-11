@@ -166,6 +166,7 @@ final class YmlServerProperties{
 	public const TRANSPORT_NETHERNET_KEY_FILE = 'transport.nethernet.key-file';
 	public const TRANSPORT_NETHERNET_LAN_DISCOVERY = 'transport.nethernet.lan-discovery';
 	public const TRANSPORT_NETHERNET_PORT_RANGE = 'transport.nethernet.port-range';
+	public const TRANSPORT_NETHERNET_SCTP_RECOVERY_PROFILE = 'transport.nethernet.sctp-recovery-profile';
 	public const TRANSPORT_NETHERNET_UNRELIABLE_EVENTS = 'transport.nethernet.unreliable-events';
 	public const TRANSPORT_RAKNET = 'transport.raknet';
 	public const TRANSPORT_RAKNET_MAX_MTU_SIZE = 'transport.raknet.max-mtu-size';

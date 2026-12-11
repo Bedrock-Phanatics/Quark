@@ -29,6 +29,7 @@ use Bedwire\Server as BedwireServer;
 use pmmp\encoding\ByteBufferReader;
 use pmmp\encoding\DataDecodeException;
 use pmmp\encoding\VarInt;
+use pocketmine\network\mcpe\protocol\types\SCTPRecoveryProfile;
 use quark\lang\KnownTranslationFactory;
 use quark\lang\Translatable;
 use quark\network\AdvancedNetworkInterface;
@@ -133,7 +134,8 @@ final class BedwireInterface implements AdvancedNetworkInterface{
 		private Compressor $compressor,
 		private PacketBroadcaster $packetBroadcaster,
 		private EntityEventBroadcaster $entityEventBroadcaster,
-		private TypeConverter $typeConverter
+		private TypeConverter $typeConverter,
+		private SCTPRecoveryProfile $sctpRecoveryProfile = SCTPRecoveryProfile::FAST
 	){}
 
 	public function start() : void{
@@ -402,7 +404,8 @@ final class BedwireInterface implements AdvancedNetworkInterface{
 			//always set, so sessions skip Bedrock encryption, which NetherNet's DTLS already provides
 			$identity,
 			true,
-			measureStackLatency: true
+			measureStackLatency: true,
+			sctpRecoveryProfile: $this->sctpRecoveryProfile
 		);
 		$this->sessions[$sessionId] = $session;
 		$this->sessionIds[spl_object_id($session)] = $sessionId;

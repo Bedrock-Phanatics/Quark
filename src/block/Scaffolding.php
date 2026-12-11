@@ -37,10 +37,12 @@ class Scaffolding extends Transparent{
 
 	protected int $stability = 0;
 	protected bool $stabilityCheck = false;
+	protected bool $bottom = false;
 
 	protected function describeBlockOnlyState(RuntimeDataDescriber $w) : void{
 		$w->boundedIntAuto(0, self::MAX_STABILITY, $this->stability);
 		$w->bool($this->stabilityCheck);
+		$w->bool($this->bottom);
 	}
 
 	public function getStability() : int{ return $this->stability; }
@@ -59,6 +61,14 @@ class Scaffolding extends Transparent{
 	/** @return $this */
 	public function setStabilityCheck(bool $stabilityCheck) : self{
 		$this->stabilityCheck = $stabilityCheck;
+		return $this;
+	}
+
+	public function isBottom() : bool{ return $this->bottom; }
+
+	/** @return $this */
+	public function setBottom(bool $bottom) : self{
+		$this->bottom = $bottom;
 		return $this;
 	}
 

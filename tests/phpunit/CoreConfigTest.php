@@ -211,6 +211,7 @@ final class CoreConfigTest extends TestCase{
 		yield "network.compression.threshold" => [["network" => ["compression" => ["threshold" => -2]]]];
 		yield "transport.raknet.max-mtu-size" => [["transport" => ["raknet" => ["max-mtu-size" => 399]]]];
 		yield "transport.nethernet.port-range" => [["transport" => ["nethernet" => ["port-range" => [30000, 1]]]]];
+		yield "transport.nethernet.sctp-recovery-profile" => [["transport" => ["nethernet" => ["sctp-recovery-profile" => "instant"]]]];
 		yield "memory.main-limit" => [["memory" => ["main-limit" => 2048]]];
 		yield "world.autosave-interval" => [["world" => ["autosave-interval" => 0]]];
 		yield "chunks.spawn-radius" => [["chunks" => ["spawn-radius" => PHP_INT_MAX]]];

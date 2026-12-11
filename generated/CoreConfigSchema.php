@@ -58,6 +58,7 @@ return array (
     'name' => 'nethernet',
     'nethernet' =>
     array (
+      'sctp-recovery-profile' => 'fast',
       'key-file' => 'data/nethernet-identity.der',
       'lan-discovery' => true,
       'ice-udp-mux' => false,

@@ -909,6 +909,7 @@ final class VanillaBlockMappings{
 			->properties([
 				$commonProperties->horizontalFacingCardinal,
 				new IntProperty(StateNames::REPEATER_DELAY, 0, 3, fn(RedstoneRepeater $b) => $b->getDelay(), fn(RedstoneRepeater $b, int $v) => $b->setDelay($v), offset: 1),
+				new BoolProperty(StateNames::LOCKED, fn(RedstoneRepeater $b) => $b->getLockedState(), fn(RedstoneRepeater $b, bool $v) => $b->setLocked($v)),
 			])
 		);
 		$reg->mapFlattenedId(FlattenedIdModel::create(Blocks::REDSTONE_COMPARATOR())
@@ -1718,6 +1719,7 @@ final class VanillaBlockMappings{
 
 		//S
 		$reg->mapModel(Model::create(Blocks::SCAFFOLDING(), Ids::SCAFFOLDING)->properties([
+			new BoolProperty(StateNames::BOTTOM, fn(Scaffolding $b) => $b->isBottom(), fn(Scaffolding $b, bool $v) => $b->setBottom($v)),
 			new IntProperty(StateNames::STABILITY, 0, Scaffolding::MAX_STABILITY, fn(Scaffolding $b) => $b->getStability(), fn(Scaffolding $b, int $v) => $b->setStability($v)),
 			new BoolProperty(StateNames::STABILITY_CHECK, fn(Scaffolding $b) => $b->getStabilityCheck(), fn(Scaffolding $b, bool $v) => $b->setStabilityCheck($v))
 		]));

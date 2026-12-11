@@ -24,7 +24,7 @@ declare(strict_types=1);
 namespace quark\lang;
 
 /**
- * Quark translations with compatible templates in Mojang's Bedrock 1.26.60.5 en_US.lang.
+ * Quark translations with compatible templates in Mojang's Bedrock 1.26.70.3 en_US.lang.
  * Regenerate with known-translation-apis.php and the matching Bedrock Samples language file.
  *
  * @internal

@@ -26,6 +26,7 @@ namespace quark\network\mcpe\bedwire;
 use pocketmine\network\mcpe\protocol\PacketPool;
 use pocketmine\network\mcpe\protocol\ProtocolInfo;
 use pocketmine\network\mcpe\protocol\ServerboundPacket;
+use pocketmine\network\mcpe\protocol\types\SCTPRecoveryProfile;
 use quark\CoreConfig;
 use quark\network\mcpe\compression\NativeCompressor;
 use quark\network\mcpe\convert\TypeConverter;
@@ -38,6 +39,8 @@ use quark\ServerProperties;
 use quark\YmlServerProperties as Yml;
 use Symfony\Component\Filesystem\Path;
 use function min;
+use function strtolower;
+use function trim;
 
 /**
  * NetherNet through ext-bedwire, which handles signaling, WebRTC, batching, compression and login verification on
@@ -64,6 +67,7 @@ final class BedwireTransport implements Transport{
 		}catch(\InvalidArgumentException $e){
 			throw new NetworkInterfaceStartException("Invalid NetherNet settings in config/server.toml: " . $e->getMessage(), 0, $e);
 		}
+		$profile = $this->server->getConfigGroup()->getPropertyString(Yml::TRANSPORT_NETHERNET_SCTP_RECOVERY_PROFILE, "fast");
 
 		return [new BedwireInterface(
 			$this->server,
@@ -74,7 +78,12 @@ final class BedwireTransport implements Transport{
 			new NativeCompressor($this->server->getNetworkCompressor()->getNetworkType()),
 			$packetBroadcaster,
 			$entityEventBroadcaster,
-			$typeConverter
+			$typeConverter,
+			match(strtolower(trim($profile))){
+				"conservative" => SCTPRecoveryProfile::CONSERVATIVE,
+				"balanced" => SCTPRecoveryProfile::BALANCED,
+				default => SCTPRecoveryProfile::FAST
+			}
 		)];
 	}
 

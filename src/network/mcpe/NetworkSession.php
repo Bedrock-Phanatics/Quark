@@ -65,9 +65,11 @@ use pocketmine\network\mcpe\protocol\types\BlockPosition;
 use pocketmine\network\mcpe\protocol\types\command\CommandPermissions;
 use pocketmine\network\mcpe\protocol\types\CompressionAlgorithm;
 use pocketmine\network\mcpe\protocol\types\DimensionIds;
+use pocketmine\network\mcpe\protocol\types\DisconnectReason;
 use pocketmine\network\mcpe\protocol\types\LevelEvent;
 use pocketmine\network\mcpe\protocol\types\PlayerListEntry;
 use pocketmine\network\mcpe\protocol\types\PlayerPermissions;
+use pocketmine\network\mcpe\protocol\types\SCTPRecoveryProfile;
 use pocketmine\network\mcpe\protocol\UpdateAbilitiesPacket;
 use pocketmine\network\mcpe\protocol\UpdateAdventureSettingsPacket;
 use pocketmine\utils\Limits;
@@ -308,7 +310,8 @@ class NetworkSession{
 		private int $port,
 		private ?TransportIdentityKey $transportIdentityKey = null,
 		private bool $transportEncrypted = false,
-		bool $measureStackLatency = false
+		bool $measureStackLatency = false,
+		SCTPRecoveryProfile $sctpRecoveryProfile = SCTPRecoveryProfile::CONSERVATIVE
 	){
 		$this->nextStackPingTick = $measureStackLatency ? 0 : null;
 		$this->logger = new \quark\log\SourceLogger($this->server->getLogger(), $this->getLogPrefix());
@@ -324,7 +327,8 @@ class NetworkSession{
 
 		$this->setHandler(new SessionStartPacketHandler(
 			$this,
-			$this->onSessionStartSuccess(...)
+			$this->onSessionStartSuccess(...),
+			$sctpRecoveryProfile
 		));
 
 		$this->manager->add($this);
@@ -1355,7 +1359,7 @@ class NetworkSession{
 		}else{
 			$translated = $message;
 		}
-		$this->sendDataPacket(DisconnectPacket::create(0, $translated, ""));
+		$this->sendDataPacket(DisconnectPacket::create(DisconnectReason::UNKNOWN, $translated, ""));
 	}
 
 	/**
@@ -1399,7 +1403,7 @@ class NetworkSession{
 	public function transfer(string $ip, int $port, Translatable|string|null $reason = null) : void{
 		$reason ??= KnownTranslationFactory::quark_disconnect_transfer();
 		$this->tryDisconnect(function() use ($ip, $port, $reason) : void{
-			$this->sendDataPacket(TransferPacket::create($ip, $port, false, null), true);
+			$this->sendDataPacket(TransferPacket::create($ip, $port, false, null, null), true);
 			if($this->player !== null){
 				$this->player->onPostDisconnect($reason, null);
 			}

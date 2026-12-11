@@ -311,6 +311,22 @@ final class RedstoneCircuitTest extends TestCase{
 		self::assertFalse($repeater->isPowered());
 	}
 
+	public function testRepeaterUpdatesLockStateAsSideInputChanges() : void{
+		$this->h->place(2, 1, 0, VanillaBlocks::REDSTONE_REPEATER()->setFacing(Facing::WEST));
+		$this->h->place(2, 1, -1, VanillaBlocks::REDSTONE_REPEATER()->setFacing(Facing::NORTH));
+		$this->h->place(2, 1, -2, VanillaBlocks::REDSTONE());
+		$this->h->tick(10);
+		$repeater = $this->h->get(2, 1, 0);
+		self::assertInstanceOf(RedstoneRepeater::class, $repeater);
+		self::assertTrue($repeater->getLockedState());
+
+		$this->h->breakBlock(2, 1, -2);
+		$this->h->tick(10);
+		$repeater = $this->h->get(2, 1, 0);
+		self::assertInstanceOf(RedstoneRepeater::class, $repeater);
+		self::assertFalse($repeater->getLockedState());
+	}
+
 	public function testSubtractingComparatorFollowsSideWire() : void{
 		$this->h->place(2, 1, 0, VanillaBlocks::REDSTONE_COMPARATOR()->setFacing(Facing::WEST)->setSubtractMode(true));
 		$this->h->place(1, 1, 0, VanillaBlocks::REDSTONE());

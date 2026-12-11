@@ -57,7 +57,7 @@ use const SORT_STRING;
 use const STDERR;
 
 const PARAMETER_REGEX = '/{%(.+?)}/';
-const CLIENT_LANGUAGE_URL = 'https://raw.githubusercontent.com/Mojang/bedrock-samples/15701fa9c13923f12662984c32c124327e40e3d3/resource_pack/texts/en_US.lang';
+const CLIENT_LANGUAGE_URL = 'https://raw.githubusercontent.com/Mojang/bedrock-samples/8f675ac1018d3c170a8cc1027421275c7867ad2b/resource_pack/texts/en_US.lang';
 
 require dirname(__DIR__, 2) . '/vendor/autoload.php';
 
@@ -245,7 +245,7 @@ function generate_client_translation_keys(array $languageDefinitions, string $fi
 	fwrite($file, $fileHeader . NS_HEADER);
 	fwrite($file, <<<'HEADER'
 /**
- * Quark translations with compatible templates in Mojang's Bedrock 1.26.60.5 en_US.lang.
+ * Quark translations with compatible templates in Mojang's Bedrock 1.26.70.3 en_US.lang.
  * Regenerate with known-translation-apis.php and the matching Bedrock Samples language file.
  *
  * @internal

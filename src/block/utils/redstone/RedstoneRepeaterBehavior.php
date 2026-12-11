@@ -88,7 +88,7 @@ trait RedstoneRepeaterBehavior{
 			return;
 		}
 
-		if(!$this->isLocked()){
+		if(!$this->syncLockState()){
 			$world = RedstoneManager::getInstance()->get($this->position->getWorld());
 			if(!($world->getExtraDataAt((int) $this->position->x, (int) $this->position->y, (int) $this->position->z) instanceof RedstoneRepeaterBlockData)){
 				$world->setExtraDataAt((int) $this->position->x, (int) $this->position->y, (int) $this->position->z, new RedstoneRepeaterBlockData(RedstoneRepeaterBlockData::OPERATION_SWITCH_RECALCULATE));
@@ -108,9 +108,20 @@ trait RedstoneRepeaterBehavior{
 		return false;
 	}
 
+	private function syncLockState() : bool{
+		$locked = $this->isLocked();
+		if($locked !== $this->getLockedState()){
+			$this->position->getWorld()->setBlock($this->position, $this->setLocked($locked), false);
+		}
+		return $locked;
+	}
+
 	public function power(PowerSource $source) : void{
 		if(!RedstoneManager::getInstance()->isEnabledAt($this->position)){ return; }
 		assert($source instanceof Block);
+		if($source instanceof self && Facing::axis($source->getFacing()) !== Facing::axis($this->facing)){
+			$this->syncLockState();
+		}
 		$world = RedstoneManager::getInstance()->get($this->position->getWorld());
 		if($world->getExtraDataAt((int) $this->position->x, (int) $this->position->y, (int) $this->position->z) instanceof RedstoneRepeaterBlockData){
 			$world->scheduleWaitableUpdate($this, RedstoneWorldState::redstoneTicks($this->delay)); // corner case. override=false is important
@@ -149,7 +160,7 @@ trait RedstoneRepeaterBehavior{
 	 * @param RedstoneRepeaterBlockData::OPERATION_*|null $state
 	 */
 	public function runRepeaterState(RedstoneWorldState $world, ?int $state) : void{
-		if($this->isLocked()){
+		if($this->syncLockState()){
 			return;
 		}
 		$extra_data = $world->getExtraDataAt((int) $this->position->x, (int) $this->position->y, (int) $this->position->z);

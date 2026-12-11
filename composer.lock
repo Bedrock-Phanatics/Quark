@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "3752906555f4bc4012b34403e56b721c",
+    "content-hash": "05bd911cbf9824425252373150e237be",
     "packages": [
         {
             "name": "adhocore/json-comment",
@@ -67,16 +67,16 @@
         },
         {
             "name": "axolotl-pm/bedrock-block-upgrade-schema",
-            "version": "5.5.0",
+            "version": "5.6.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/axolotl-pm/BedrockBlockUpgradeSchema.git",
-                "reference": "25b40fbb4866caab71d21793ddbe9636acc1fb05"
+                "reference": "360d143dace6bdbdcaf3893e4bed00e80bfb01f4"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/axolotl-pm/BedrockBlockUpgradeSchema/zipball/25b40fbb4866caab71d21793ddbe9636acc1fb05",
-                "reference": "25b40fbb4866caab71d21793ddbe9636acc1fb05",
+                "url": "https://api.github.com/repos/axolotl-pm/BedrockBlockUpgradeSchema/zipball/360d143dace6bdbdcaf3893e4bed00e80bfb01f4",
+                "reference": "360d143dace6bdbdcaf3893e4bed00e80bfb01f4",
                 "shasum": ""
             },
             "type": "library",
@@ -87,22 +87,23 @@
             "description": "Schemas describing how to upgrade saved block data in older Minecraft: Bedrock Edition world saves",
             "support": {
                 "issues": "https://github.com/axolotl-pm/BedrockBlockUpgradeSchema/issues",
-                "source": "https://github.com/axolotl-pm/BedrockBlockUpgradeSchema/tree/5.5.0"
+                "source": "https://github.com/axolotl-pm/BedrockBlockUpgradeSchema/tree/5.6.0"
             },
-            "time": "2026-10-27T22:27:16+00:00"
+            "time": "2026-12-09T09:25:01+00:00",
+            "published-time": "2026-12-09T09:28:44+00:00"
         },
         {
             "name": "axolotl-pm/bedrock-data",
-            "version": "6.10.0+bedrock-1.26.60",
+            "version": "6.11.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/axolotl-pm/BedrockData.git",
-                "reference": "aeb5f24894f1873dde6f7b4f39490ad85ce59094"
+                "reference": "f02aa5bd4d07417e04e51f51ab0f21a7b6785263"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/axolotl-pm/BedrockData/zipball/aeb5f24894f1873dde6f7b4f39490ad85ce59094",
-                "reference": "aeb5f24894f1873dde6f7b4f39490ad85ce59094",
+                "url": "https://api.github.com/repos/axolotl-pm/BedrockData/zipball/f02aa5bd4d07417e04e51f51ab0f21a7b6785263",
+                "reference": "f02aa5bd4d07417e04e51f51ab0f21a7b6785263",
                 "shasum": ""
             },
             "type": "library",
@@ -113,22 +114,23 @@
             "description": "Blobs of data generated from Minecraft: Bedrock Edition, used by PocketMine-MP",
             "support": {
                 "issues": "https://github.com/axolotl-pm/BedrockData/issues",
-                "source": "https://github.com/axolotl-pm/BedrockData/tree/bedrock-1.26.60"
+                "source": "https://github.com/axolotl-pm/BedrockData/tree/6.11.0"
             },
-            "time": "2026-10-27T22:46:26+00:00"
+            "time": "2026-12-09T09:46:29+00:00",
+            "published-time": "2026-12-09T09:49:47+00:00"
         },
         {
             "name": "axolotl-pm/bedrock-item-upgrade-schema",
-            "version": "1.20.0",
+            "version": "1.21.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/axolotl-pm/BedrockItemUpgradeSchema.git",
-                "reference": "1945fa451cfba4a0aa7b738da697f7e5687d7b45"
+                "reference": "51bb806a0feb0eae2b52a49d116b4719e19632db"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/axolotl-pm/BedrockItemUpgradeSchema/zipball/1945fa451cfba4a0aa7b738da697f7e5687d7b45",
-                "reference": "1945fa451cfba4a0aa7b738da697f7e5687d7b45",
+                "url": "https://api.github.com/repos/axolotl-pm/BedrockItemUpgradeSchema/zipball/51bb806a0feb0eae2b52a49d116b4719e19632db",
+                "reference": "51bb806a0feb0eae2b52a49d116b4719e19632db",
                 "shasum": ""
             },
             "type": "library",
@@ -139,9 +141,10 @@
             "description": "JSON schemas for upgrading items found in older Minecraft: Bedrock world saves",
             "support": {
                 "issues": "https://github.com/axolotl-pm/BedrockItemUpgradeSchema/issues",
-                "source": "https://github.com/axolotl-pm/BedrockItemUpgradeSchema/tree/1.20.0"
+                "source": "https://github.com/axolotl-pm/BedrockItemUpgradeSchema/tree/1.21.0"
             },
-            "time": "2026-10-27T22:38:27+00:00"
+            "time": "2026-12-09T09:40:57+00:00",
+            "published-time": "2026-12-09T09:43:25+00:00"
         },
         {
             "name": "axolotl-pm/bedrock-protocol",
@@ -149,18 +152,19 @@
             "source": {
                 "type": "git",
                 "url": "https://github.com/Bedrock-Phanatics/BedrockProtocol.git",
-                "reference": "b10986cbb3b9cbd6a7336b4ec27478e43414e1db"
+                "reference": "a6382390e3a0154a3d323ea0df2bfcd81735ebc4"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/Bedrock-Phanatics/BedrockProtocol/zipball/b10986cbb3b9cbd6a7336b4ec27478e43414e1db",
-                "reference": "b10986cbb3b9cbd6a7336b4ec27478e43414e1db",
+                "url": "https://api.github.com/repos/Bedrock-Phanatics/BedrockProtocol/zipball/a6382390e3a0154a3d323ea0df2bfcd81735ebc4",
+                "reference": "a6382390e3a0154a3d323ea0df2bfcd81735ebc4",
                 "shasum": ""
             },
             "require": {
                 "ext-bedwire": "^0.5.0",
                 "ext-encoding": "~1.0.0",
                 "ext-json": "*",
+                "ext-mbstring": "*",
                 "ext-qmath": "^0.3.0",
                 "php": "^8.1",
                 "pocketmine/binaryutils": "^0.2.0",
@@ -197,7 +201,7 @@
             "support": {
                 "source": "https://github.com/Bedrock-Phanatics/BedrockProtocol/tree/master"
             },
-            "time": "2026-12-06T02:28:48+00:00"
+            "time": "2026-12-11T01:07:58+00:00"
         },
         {
             "name": "axolotl-pm/xoroshiro128pp",
@@ -2810,7 +2814,7 @@
     "platform": {
         "php": "^8.4",
         "php-64bit": "*",
-        "ext-bedwire": "^0.5.10",
+        "ext-bedwire": "^0.5.11",
         "ext-chunkutils2": "^0.4.1",
         "ext-crypto": "^0.3.1",
         "ext-ctype": "*",

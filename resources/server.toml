@@ -65,6 +65,8 @@ async-threshold = 10000
 name = 'nethernet'
 
 [transport.nethernet]
+# Client retransmission timing. Choose conservative, balanced, or fast.
+sctp-recovery-profile = 'fast'
 # Persist this identity file across restarts. Relative paths start at the data directory.
 key-file = 'data/nethernet-identity.der'
 # Local-network discovery uses UDP 7551; broadcasts do not cross most container networks.
