@@ -44,6 +44,8 @@ final class InventoryManagerEntry{
 	 * @phpstan-var array<int, ItemStack>
 	 */
 	public array $pendingSyncs = [];
+	public bool $needsFullSync = false;
+	public bool $sendingFullSync = false;
 
 	public function __construct(
 		public InventoryWindow $window,

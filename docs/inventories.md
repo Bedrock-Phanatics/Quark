@@ -70,7 +70,9 @@ The interaction callback runs at most once per validated stack request with a ch
 
 `close($player)` and `closeAll()` detach the logical view. Quark returns the player's cursor items to their inventory and drops any overflow. The virtual inventory retains its contents. The `InventoryCloseEvent` runs after detachment, followed by the callback registered with `setCloseCallback()`. It receives the player and a `VirtualContainerCloseCause`. The callback is local and may run before the transport close completes. Requests that arrive while a close is pending receive errors. Quark queues their responses before the close confirmation. Disconnect, death and teleport use the player's window cleanup, and passing an enabled plugin as the owner closes its views on disable. The disabled owner's virtual callbacks are skipped.
 
-Bedrock identifies open and close packets with a connection-scoped session ID. Stack requests identify slots by container and stack ID. Quark uses ordered close handling, fresh stack IDs, and bounded request ID tracking to reject stale traffic. An empty slot uses stack ID zero on every opening. A newly numbered request that otherwise matches the current open inventory is evaluated as a current interaction. Quark holds at most one deferred open per connection. A client that stops responding to the close handshake leaves the next open deferred until the handshake completes or the connection ends.
+Bedrock identifies open and close packets with a connection-scoped session ID. Stack requests identify slots by container and stack ID. Quark uses ordered close handling, per-slot revisions, and bounded request ID tracking to reject stale traffic. An empty slot uses stack ID zero on every opening. A new request ID that matches the current stack and slot state is evaluated against the current view.
+
+Quark holds at most one deferred open per connection. After a virtual close starts, the connection has ten seconds to finish the handshake. The same deadline applies when a legacy close blocks a virtual open. On timeout Quark disconnects the session and releases the deferred view.
 
 ## Window types
 

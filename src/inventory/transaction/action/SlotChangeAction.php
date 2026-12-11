@@ -26,6 +26,7 @@ namespace quark\inventory\transaction\action;
 use quark\inventory\CombinedInventoryProxy;
 use quark\inventory\Inventory;
 use quark\inventory\SlotValidatedInventory;
+use quark\inventory\VirtualInventory;
 use quark\inventory\transaction\TransactionValidationException;
 use quark\item\Item;
 use quark\player\InventoryWindow;
@@ -36,6 +37,8 @@ use quark\player\PlayerInventoryWindow;
  * Represents an action causing a change in an inventory slot.
  */
 class SlotChangeAction extends InventoryAction{
+	private ?int $virtualSlotRevision;
+
 	public function __construct(
 		protected InventoryWindow $inventoryWindow,
 		private int $inventorySlot,
@@ -43,6 +46,8 @@ class SlotChangeAction extends InventoryAction{
 		Item $targetItem
 	){
 		parent::__construct($sourceItem, $targetItem);
+		$inventory = $inventoryWindow->getInventory();
+		$this->virtualSlotRevision = $inventory instanceof VirtualInventory ? $inventory->getSlotRevision($inventorySlot) : null;
 	}
 
 	/**
@@ -73,9 +78,7 @@ class SlotChangeAction extends InventoryAction{
 	 */
 	public function validate(Player $source) : void{
 		$this->validateSource($source);
-		if($this->targetItem->getCount() > $this->targetItem->getMaxStackSize()){
-			throw new TransactionValidationException("Target item exceeds item type max stack size");
-		}
+		$this->validateStackLimits();
 		$inventory = $this->inventoryWindow->getInventory();
 		$this->validateTarget($inventory, $this->inventorySlot);
 		if($inventory instanceof CombinedInventoryProxy){
@@ -101,15 +104,28 @@ class SlotChangeAction extends InventoryAction{
 		if(!$inventory->slotExists($this->inventorySlot)){
 			throw new TransactionValidationException("Slot does not exist");
 		}
+		if($inventory instanceof VirtualInventory && $inventory->getSlotRevision($this->inventorySlot) !== $this->virtualSlotRevision){
+			throw new TransactionValidationException("Virtual slot changed after the transaction was assembled");
+		}
 		if(!$inventory->getItem($this->inventorySlot)->equalsExact($this->sourceItem)){
 			throw new TransactionValidationException("Slot does not contain expected original item");
 		}
 	}
 
-	private function validateTarget(Inventory $inventory, int $slot) : void{
-		if($this->targetItem->getCount() > $inventory->getMaxStackSize()){
+	/** @internal */
+	public function validateStackLimits() : void{
+		$count = $this->targetItem->getCount();
+		if($count > $this->targetItem->getMaxStackSize()){
+			throw new TransactionValidationException("Target item exceeds item type max stack size");
+		}
+		$inventory = $this->getInventory();
+		if($count > $inventory->getMaxStackSize() ||
+			($inventory instanceof CombinedInventoryProxy && $count > $inventory->getBackingInventory($this->inventorySlot, $localSlot)->getMaxStackSize())){
 			throw new TransactionValidationException("Target item exceeds inventory max stack size");
 		}
+	}
+
+	private function validateTarget(Inventory $inventory, int $slot) : void{
 		if($inventory instanceof SlotValidatedInventory && !$this->targetItem->isNull()){
 			foreach($inventory->getSlotValidators() as $validator){
 				$ret = $validator->validate($inventory, clone $this->targetItem, $slot);

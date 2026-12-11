@@ -291,6 +291,15 @@ class NetworkSession{
 	}
 
 	/** @internal */
+	public function setVirtualCloseTimeout(bool $pending) : void{
+		if($pending){
+			$this->manager->startVirtualCloseTimeout($this);
+		}else{
+			$this->manager->cancelVirtualCloseTimeout($this);
+		}
+	}
+
+	/** @internal */
 	public function recordNetworkSecurityEvent(string $reason, string $action, ?int $packetId = null, ?int $observed = null, ?int $limit = null) : void{
 		$this->getPulseNetwork()?->event($this->pulseSessionId, $packetId, $this->connectionPhase, $reason, $action, Pulse::getNetworkTickId(), $observed, $limit);
 	}
@@ -1324,6 +1333,9 @@ class NetworkSession{
 		if($this->connected && !$this->disconnectGuard){
 			//held through teardown so a failing final flush cannot disconnect again
 			$this->disconnectGuard = true;
+			if($this->invManager?->hasPendingCloseTimeout() === true){
+				$this->setVirtualCloseTimeout(false);
+			}
 			try{
 				$this->npcDialogue?->reset();
 				$func();

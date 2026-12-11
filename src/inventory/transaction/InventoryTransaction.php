@@ -58,6 +58,7 @@ use function spl_object_id;
  */
 class InventoryTransaction{
 	protected bool $hasExecuted = false;
+	private bool $executing = false;
 
 	/**
 	 * @var InventoryWindow[]
@@ -301,23 +302,37 @@ class InventoryTransaction{
 	 * @throws TransactionException
 	 */
 	public function execute() : void{
-		if($this->hasExecuted()){
-			throw new TransactionValidationException("Transaction has already been executed");
+		if($this->hasExecuted() || $this->executing){
+			throw new TransactionValidationException("Transaction is already executing or has been executed");
 		}
 
+		$this->executing = true;
+		try{
+			$this->executeOnce();
+		}finally{
+			$this->executing = false;
+		}
+	}
+
+	private function executeOnce() : void{
 		$this->validate();
 
 		if(!$this->callExecuteEvent()){
 			throw new TransactionCancelledException("Transaction event cancelled");
 		}
 
-		foreach($this->actions as $action){
+		$this->squashDuplicateSlotChanges();
+		$preparedActions = $this->actions;
+		foreach($preparedActions as $action){
 			if(!$action->onPreExecute($this->source)){
 				throw new TransactionCancelledException("One of the actions in this transaction was cancelled");
 			}
 		}
 
 		$this->validate();
+		if($preparedActions !== $this->actions){
+			throw new TransactionValidationException("Actions changed during transaction preparation");
+		}
 
 		$inventories = [];
 		$virtual = false;
@@ -344,6 +359,7 @@ class InventoryTransaction{
 			foreach($this->actions as $action){
 				if($action instanceof SlotChangeAction){
 					$action->validateSource($this->source);
+					$action->validateStackLimits();
 				}
 			}
 		}
@@ -363,12 +379,25 @@ class InventoryTransaction{
 		}
 
 		$this->hasExecuted = true;
-		$this->onExecuteSuccess();
+		$failure = null;
+		try{
+			$this->onExecuteSuccess();
+		}catch(\Throwable $e){
+			$failure = $e;
+		}
 		foreach($this->actions as $action){
 			if(!$action instanceof SlotChangeAction){
-				$action->execute($this->source);
+				try{
+					$action->execute($this->source);
+				}catch(\Throwable $e){
+					$failure ??= $e;
+				}
 			}
 		}
+		$this->notifySlotChanges($failure);
+	}
+
+	private function notifySlotChanges(?\Throwable $failure) : void{
 		foreach($this->actions as $action){
 			if($action instanceof SlotChangeAction){
 				$inventory = $action->getInventory();
@@ -379,10 +408,17 @@ class InventoryTransaction{
 				$oldItem = $action->getSourceItem();
 				foreach($inventory->getListeners() as $listener){
 					if($inventory->getListeners()->contains($listener)){
-						$listener->onSlotChange($inventory, $slot, $oldItem);
+						try{
+							$listener->onSlotChange($inventory, $slot, $oldItem);
+						}catch(\Throwable $e){
+							$failure ??= $e;
+						}
 					}
 				}
 			}
+		}
+		if($failure !== null){
+			throw $failure;
 		}
 	}
 

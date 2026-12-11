@@ -25,10 +25,16 @@ namespace quark\network;
 
 use quark\lang\Translatable;
 use quark\network\mcpe\NetworkSession;
+use function array_key_first;
 use function count;
+use function hrtime;
 use function spl_object_id;
 
 class NetworkSessionManager{
+	private const int VIRTUAL_CLOSE_TIMEOUT_NS = 10_000_000_000;
+
+	/** @var array<int, int> Session object ID => monotonic deadline, ordered by insertion. */
+	private array $virtualCloseDeadlines = [];
 
 	/**
 	 * @var NetworkSession[]
@@ -91,7 +97,31 @@ class NetworkSessionManager{
 	 */
 	public function remove(NetworkSession $session) : void{
 		$idx = spl_object_id($session);
-		unset($this->sessions[$idx], $this->pendingLoginSessions[$idx], $this->joiningSessions[$idx]);
+		unset($this->sessions[$idx], $this->pendingLoginSessions[$idx], $this->joiningSessions[$idx], $this->virtualCloseDeadlines[$idx]);
+	}
+
+	/** @internal */
+	public function startVirtualCloseTimeout(NetworkSession $session) : void{
+		$this->virtualCloseDeadlines[spl_object_id($session)] ??= (int) (hrtime(true) + self::VIRTUAL_CLOSE_TIMEOUT_NS);
+	}
+
+	/** @internal */
+	public function cancelVirtualCloseTimeout(NetworkSession $session) : void{
+		unset($this->virtualCloseDeadlines[spl_object_id($session)]);
+	}
+
+	private function expireVirtualCloses(int $now) : void{
+		while(($id = array_key_first($this->virtualCloseDeadlines)) !== null && $this->virtualCloseDeadlines[$id] <= $now){
+			unset($this->virtualCloseDeadlines[$id]);
+			$session = $this->sessions[$id] ?? null;
+			if($session !== null && $session->isConnected()){
+				try{
+					$session->disconnectWithError("Inventory close timed out");
+				}catch(\Throwable $e){
+					$session->getLogger()->logException($e);
+				}
+			}
+		}
 	}
 
 	/**
@@ -116,12 +146,15 @@ class NetworkSessionManager{
 	 * Updates all sessions which need it.
 	 */
 	public function tick() : void{
+		if($this->virtualCloseDeadlines !== []){
+			$this->expireVirtualCloses(hrtime(true));
+		}
 		foreach($this->sessions as $k => $session){
 			//a session that disconnects during its tick is kept for one more, which disposes it
 			$disconnected = !$session->isConnected();
 			$session->tick();
 			if($disconnected){
-				unset($this->sessions[$k], $this->pendingLoginSessions[$k], $this->joiningSessions[$k]);
+				unset($this->sessions[$k], $this->pendingLoginSessions[$k], $this->joiningSessions[$k], $this->virtualCloseDeadlines[$k]);
 			}
 		}
 	}
@@ -144,5 +177,6 @@ class NetworkSessionManager{
 		$this->sessions = [];
 		$this->pendingLoginSessions = [];
 		$this->joiningSessions = [];
+		$this->virtualCloseDeadlines = [];
 	}
 }

@@ -1569,6 +1569,9 @@ class Player extends Human implements CommandSender, ChunkListener, IPlayer, Nev
 		}
 
 		$this->getNetworkSession()->syncGameMode($this->gamemode);
+		if($this->isSpectator() && $this->currentWindow instanceof VirtualInventoryWindow){
+			$this->removeCurrentWindow();
+		}
 		return true;
 	}
 
@@ -2545,8 +2548,8 @@ class Player extends Human implements CommandSender, ChunkListener, IPlayer, Nev
 	 * Drops an item on the ground in front of the player.
 	 */
 	public function dropItem(Item $item) : void{
-		$this->broadcastAnimation(new ArmSwingAnimation($this), $this->getViewers());
 		$this->getWorld()->dropItem($this->location->add(0, 1.3, 0), $item, $this->getDirectionVector()->multiply(0.4), 40);
+		$this->broadcastAnimation(new ArmSwingAnimation($this), $this->getViewers());
 	}
 
 	/**
@@ -3338,7 +3341,7 @@ class Player extends Human implements CommandSender, ChunkListener, IPlayer, Nev
 		if($window instanceof PlayerInventoryWindow){
 			throw new \InvalidArgumentException("Player inventory windows are always open");
 		}
-		if($window instanceof VirtualInventoryWindow && !$this->canOpenVirtualInventory()){
+		if($window instanceof VirtualInventoryWindow && (!$window->getInventory()->canOpenWindow() || !$this->canOpenVirtualInventory())){
 			return false;
 		}
 		$inventoryManager = $this->getNetworkSession()->getInvManager() ?? throw new \InvalidArgumentException("Player cannot open inventories in this state");
@@ -3360,7 +3363,8 @@ class Player extends Human implements CommandSender, ChunkListener, IPlayer, Nev
 		}
 
 		$this->removeCurrentWindow();
-		if($this->currentWindow !== null || !$this->isConnected() || ($window instanceof VirtualInventoryWindow && !$this->canOpenVirtualInventory())){
+		if($this->currentWindow !== null || !$this->isConnected() ||
+			($window instanceof VirtualInventoryWindow && (!$window->getInventory()->canOpenWindow() || !$this->canOpenVirtualInventory()))){
 			//a close event handler opened something else or kicked the player, opening ours now would leak that window
 			return false;
 		}
@@ -3392,7 +3396,7 @@ class Player extends Human implements CommandSender, ChunkListener, IPlayer, Nev
 
 	private function canOpenVirtualInventory() : bool{
 		return !$this->evacuatingInventories && !$this->closingInventoryForTeleport &&
-			$this->spawned && $this->isAlive() && $this->isConnected() &&
+			$this->spawned && $this->isAlive() && $this->isConnected() && !$this->isSpectator() &&
 			$this->getNetworkSession()->canOpenVirtualInventory();
 	}
 

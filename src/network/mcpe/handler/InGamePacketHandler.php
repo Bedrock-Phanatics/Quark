@@ -360,8 +360,8 @@ class InGamePacketHandler extends PacketHandler{
 			$useItemTransaction = $packet->getItemInteractionData();
 			if($useItemTransaction !== null){
 				$this->inventoryManager->setCurrentItemStackRequestId($useItemTransaction->getRequestId());
-				$this->inventoryManager->addRawPredictedSlotChanges($useItemTransaction->getTransactionData()->getActions());
 				try{
+					$this->inventoryManager->addRawPredictedSlotChanges($useItemTransaction->getTransactionData()->getActions());
 					if(!$this->handleUseItemTransaction($useItemTransaction->getTransactionData())){
 						$packetHandled = false;
 						$this->session->getLogger()->debug("Unhandled transaction in PlayerAuthInputPacket (type " . $useItemTransaction->getTransactionData()->getActionType() . ")");
@@ -371,8 +371,8 @@ class InGamePacketHandler extends PacketHandler{
 				}finally{
 					//predictions must never outlive their packet, however it went, or a later real change to those slots
 					//would be taken as already predicted
-					$this->inventoryManager->syncMismatchedPredictedSlotChanges();
 					$this->inventoryManager->setCurrentItemStackRequestId(null);
+					$this->inventoryManager->syncMismatchedPredictedSlotChanges();
 				}
 			}
 
@@ -402,7 +402,7 @@ class InGamePacketHandler extends PacketHandler{
 
 		if($itemStackRequest !== null){
 			$itemStackResponse = $itemStackResponseBuilder?->build() ?? new ItemStackResponse(ItemStackResponse::RESULT_ERROR, $itemStackRequest->getRequestId(), null);
-			$this->session->sendDataPacket(ItemStackResponsePacket::create([$itemStackResponse]));
+			$this->sendStackResponses([$itemStackResponse]);
 		}
 
 		return $packetHandled;
@@ -412,13 +412,18 @@ class InGamePacketHandler extends PacketHandler{
 		$useItemTransaction = $packet->getItemInteractionData();
 		if($useItemTransaction !== null){
 			$this->inventoryManager->setCurrentItemStackRequestId($useItemTransaction->getRequestId());
-			$this->inventoryManager->addRawPredictedSlotChanges($useItemTransaction->getTransactionData()->getActions());
-			$this->inventoryManager->syncMismatchedPredictedSlotChanges();
-			$this->inventoryManager->setCurrentItemStackRequestId(null);
+			try{
+				$this->inventoryManager->addRawPredictedSlotChanges($useItemTransaction->getTransactionData()->getActions());
+			}finally{
+				$this->inventoryManager->setCurrentItemStackRequestId(null);
+				$this->inventoryManager->syncMismatchedPredictedSlotChanges();
+			}
 		}
 		$itemStackRequest = $packet->getItemStackRequest();
 		if($itemStackRequest !== null){
-			$this->session->sendDataPacket(ItemStackResponsePacket::create([new ItemStackResponse(ItemStackResponse::RESULT_ERROR, $itemStackRequest->getRequestId(), null)]));
+			$id = $itemStackRequest->getRequestId();
+			$this->inventoryManager->recordStackRequest($id);
+			$this->sendStackResponses([ItemStackResponseBuilder::error($id)]);
 		}
 	}
 
@@ -431,9 +436,9 @@ class InGamePacketHandler extends PacketHandler{
 		}
 
 		$this->inventoryManager->setCurrentItemStackRequestId($packet->requestId);
-		$this->inventoryManager->addRawPredictedSlotChanges($packet->trData->getActions());
 
 		try{
+			$this->inventoryManager->addRawPredictedSlotChanges($packet->trData->getActions());
 			if($this->session->isChangingDimension()){
 				$this->inventoryManager->requestSyncAll();
 			}elseif($packet->trData instanceof NormalTransactionData){
@@ -449,14 +454,10 @@ class InGamePacketHandler extends PacketHandler{
 			}elseif($packet->trData instanceof ReleaseItemTransactionData){
 				$result = $this->handleReleaseItemTransaction($packet->trData);
 			}
-		}catch(\Throwable $e){
-			//a filtered spam click lands here too; its predictions must not outlive the packet either
-			$this->inventoryManager->syncMismatchedPredictedSlotChanges();
+		}finally{
 			$this->inventoryManager->setCurrentItemStackRequestId(null);
-			throw $e;
+			$this->inventoryManager->syncMismatchedPredictedSlotChanges();
 		}
-
-		$this->inventoryManager->syncMismatchedPredictedSlotChanges();
 
 		//requestChangedSlots asks the server to always send out the contents of the specified slots, even if they
 		//haven't changed. Handling these is necessary to ensure the client inventory stays in sync if the server
@@ -465,16 +466,14 @@ class InGamePacketHandler extends PacketHandler{
 		if($packet->requestChangedSlots !== null){
 			foreach($packet->requestChangedSlots as $containerInfo){
 				foreach($containerInfo->getChangedSlotIndexes() as $netSlot){
-					[$windowId, $slot] = ItemStackContainerIdTranslator::translate($containerInfo->getContainerId(), $this->inventoryManager->getCurrentWindowId(), $netSlot);
-					$windowAndSlot = $this->inventoryManager->locateWindowAndSlot($windowId, $slot);
+					$windowAndSlot = $this->inventoryManager->locateStackRequestSlot($containerInfo->getContainerId(), $netSlot);
 					if($windowAndSlot !== null){ //trigger the normal slot sync logic
-						$this->inventoryManager->requestSyncSlot($windowAndSlot[0]->getInventory(), $windowAndSlot[1]);
+						$this->inventoryManager->reconcileStackRequestSlot($windowAndSlot[0], $windowAndSlot[1]);
 					}
 				}
 			}
 		}
 
-		$this->inventoryManager->setCurrentItemStackRequestId(null);
 		return $result;
 	}
 
@@ -482,8 +481,8 @@ class InGamePacketHandler extends PacketHandler{
 		$this->player->setUsingItem(false);
 
 		$this->inventoryManager->setCurrentItemStackRequestId($requestId);
-		$this->inventoryManager->addTransactionPredictedSlotChanges($transaction);
 		try{
+			$this->inventoryManager->addTransactionPredictedSlotChanges($transaction);
 			$transaction->execute();
 		}catch(TransactionValidationException $e){
 			if(!$virtual){
@@ -498,8 +497,8 @@ class InGamePacketHandler extends PacketHandler{
 
 			return false;
 		}finally{
-			$this->inventoryManager->syncMismatchedPredictedSlotChanges();
 			$this->inventoryManager->setCurrentItemStackRequestId(null);
+			$this->inventoryManager->syncMismatchedPredictedSlotChanges();
 		}
 
 		return true;
@@ -748,23 +747,19 @@ class InGamePacketHandler extends PacketHandler{
 			//nTakeActionsTotal = floor(64 / nResults) + max(1, 64 % nResults) + ((nResults * nItemsRequiredFor1Craft) - (n64Stacks * 64))
 			throw new PacketHandlingException("Too many actions in ItemStackRequest");
 		}
-		if($this->inventoryManager->isClosingVirtualWindow()){
-			$this->inventoryManager->recordVirtualRequest($request->getRequestId());
+		$virtualWindow = $this->inventoryManager->getVirtualWindow();
+		$requestId = $request->getRequestId();
+		if(($virtualWindow !== null || ($requestId < 0 && ($requestId & 1) !== 0)) &&
+			!$this->inventoryManager->recordStackRequest($requestId)){
 			return null;
 		}
-		if($this->session->isChangingDimension()){
+		if($this->inventoryManager->isClosingVirtualWindow() || $this->session->isChangingDimension()){
 			return null;
 		}
 		$window = $this->player->getCurrentWindow();
 		if($window instanceof BlockInventoryWindow && !$window->isUsable()){
 			//nothing else closes a window whose block is out of reach or gone, so this request must not reach it
 			$this->player->removeCurrentWindow();
-		}
-		$virtualWindow = $this->inventoryManager->getVirtualWindow();
-		if($virtualWindow === null ?
-			$this->inventoryManager->hasRecordedVirtualRequest($request->getRequestId()) :
-			!$this->inventoryManager->recordVirtualRequest($request->getRequestId())){
-			return null;
 		}
 		$executor = new ItemStackRequestExecutor($this->player, $this->inventoryManager, $request, $virtualWindow);
 		try{
@@ -788,24 +783,48 @@ class InGamePacketHandler extends PacketHandler{
 	}
 
 	public function handleItemStackRequest(ItemStackRequestPacket $packet) : bool{
-		if(count($packet->getRequests()) > self::MAX_ITEM_STACK_REQUESTS){
-			throw PacketHandlingException::limit("Too many requests in ItemStackRequestPacket", count($packet->getRequests()), self::MAX_ITEM_STACK_REQUESTS);
+		$requests = $packet->getRequests();
+		if(count($requests) > self::MAX_ITEM_STACK_REQUESTS){
+			throw PacketHandlingException::limit("Too many requests in ItemStackRequestPacket", count($requests), self::MAX_ITEM_STACK_REQUESTS);
 		}
 		if($this->inventoryManager->isProcessingStackRequests()){
 			return true;
 		}
 		$this->inventoryManager->beginStackRequestBatch();
 		try{
-			$responses = [];
-			foreach($packet->getRequests() as $request){
-				$responses[] = $this->handleSingleItemStackRequest($request)?->build() ?? ItemStackResponseBuilder::error($request->getRequestId());
+			$duplicates = [];
+			if(count($requests) > 1){
+				foreach($requests as $request){
+					$id = $request->getRequestId();
+					$duplicates[$id] = isset($duplicates[$id]);
+				}
 			}
-			$this->session->sendDataPacket(ItemStackResponsePacket::create($responses));
+			$responses = [];
+			foreach($requests as $request){
+				$id = $request->getRequestId();
+				if($duplicates[$id] ?? false){
+					$this->inventoryManager->recordStackRequest($id);
+					$responses[] = ItemStackResponseBuilder::error($id);
+				}else{
+					$responses[] = $this->handleSingleItemStackRequest($request)?->build() ?? ItemStackResponseBuilder::error($id);
+				}
+			}
+			$this->sendStackResponses($responses);
 		}finally{
 			$this->inventoryManager->endStackRequestBatch();
 		}
 
 		return true;
+	}
+
+	/** @param list<ItemStackResponse> $responses */
+	private function sendStackResponses(array $responses) : void{
+		$packet = ItemStackResponsePacket::create($responses);
+		if($this->inventoryManager->getVirtualWindow() === null && !$this->inventoryManager->isClosingVirtualWindow()){
+			$this->session->sendDataPacket($packet);
+		}else{
+			$this->inventoryManager->sendVirtualStackResponse($packet);
+		}
 	}
 
 	public function handleMobEquipment(MobEquipmentPacket $packet) : bool{

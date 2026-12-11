@@ -331,6 +331,7 @@ final class NetworkSessionDimensionTest extends TestCase{
 		$handler = (new \ReflectionClass(InGamePacketHandler::class))->newInstanceWithoutConstructor();
 		(new \ReflectionProperty(InGamePacketHandler::class, "session"))->setValue($handler, $this->session);
 		(new \ReflectionProperty(InGamePacketHandler::class, "player"))->setValue($handler, $this->player);
+		(new \ReflectionProperty(InGamePacketHandler::class, "inventoryManager"))->setValue($handler, $this->createMock(InventoryManager::class));
 
 		self::assertTrue($handler->handleServerboundLoadingScreen(ServerboundLoadingScreenPacket::create(LoadingScreenType::START_LOADING_SCREEN, 1)));
 		self::assertTrue($this->session->isChangingDimension());

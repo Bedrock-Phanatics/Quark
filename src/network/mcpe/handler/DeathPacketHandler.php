@@ -112,18 +112,18 @@ class DeathPacketHandler extends PacketHandler{
 		}
 		$responses = [];
 		foreach($requests as $request){
-			$this->inventoryManager->recordVirtualRequest($request->getRequestId());
+			$this->inventoryManager->recordStackRequest($request->getRequestId());
 			$responses[] = ItemStackResponseBuilder::error($request->getRequestId());
 		}
-		$this->session->sendDataPacket(ItemStackResponsePacket::create($responses));
+		$this->inventoryManager->sendVirtualStackResponse(ItemStackResponsePacket::create($responses));
 		return true;
 	}
 
 	public function handlePlayerAuthInput(PlayerAuthInputPacket $packet) : bool{
 		$request = $packet->getItemStackRequest();
 		if($request !== null && $this->inventoryManager->isClosingVirtualWindow()){
-			$this->inventoryManager->recordVirtualRequest($request->getRequestId());
-			$this->session->sendDataPacket(ItemStackResponsePacket::create([ItemStackResponseBuilder::error($request->getRequestId())]));
+			$this->inventoryManager->recordStackRequest($request->getRequestId());
+			$this->inventoryManager->sendVirtualStackResponse(ItemStackResponsePacket::create([ItemStackResponseBuilder::error($request->getRequestId())]));
 		}
 		return true;
 	}

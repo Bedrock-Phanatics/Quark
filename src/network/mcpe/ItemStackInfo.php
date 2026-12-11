@@ -27,7 +27,8 @@ final class ItemStackInfo{
 
 	public function __construct(
 		private ?int $requestId,
-		private int $stackId
+		private int $stackId,
+		public readonly int $slotRevision = 0
 	){}
 
 	public function getRequestId() : ?int{ return $this->requestId; }

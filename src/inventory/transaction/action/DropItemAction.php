@@ -48,7 +48,7 @@ class DropItemAction extends InventoryAction{
 	}
 
 	public function onPreExecute(Player $source) : bool{
-		$ev = new PlayerDropItemEvent($source, $this->targetItem);
+		$ev = new PlayerDropItemEvent($source, clone $this->targetItem);
 		if($source->isSpectator()){
 			$ev->cancel();
 		}
@@ -57,6 +57,7 @@ class DropItemAction extends InventoryAction{
 			return false;
 		}
 
+		$this->targetItem = clone $ev->getItem();
 		return true;
 	}
 

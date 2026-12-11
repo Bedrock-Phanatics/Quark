@@ -13,6 +13,9 @@ use pocketmine\network\mcpe\protocol\PlayerAuthInputPacket;
 use pocketmine\network\mcpe\protocol\serializer\BitSet;
 use pocketmine\network\mcpe\protocol\VirtualContainerClosePacket;
 use pocketmine\network\mcpe\protocol\VirtualContainerOpenPacket;
+use pocketmine\network\mcpe\protocol\ContainerClosePacket;
+use pocketmine\network\mcpe\protocol\types\inventory\ContainerIds;
+use pocketmine\network\mcpe\protocol\types\inventory\WindowTypes;
 use pocketmine\network\mcpe\protocol\types\InputMode;
 use pocketmine\network\mcpe\protocol\types\InteractionMode;
 use pocketmine\network\mcpe\protocol\types\PlayerAuthInputFlags;
@@ -31,13 +34,23 @@ use pocketmine\network\mcpe\protocol\types\inventory\stackresponse\ItemStackResp
 use pocketmine\network\mcpe\protocol\types\VirtualContainerCloseCause as Cause;
 use pocketmine\network\mcpe\protocol\types\VirtualContainerCloseRequestKind as Kind;
 use quark\inventory\Hotbar;
+use quark\block\inventory\window\BlockInventoryWindow;
+use quark\inventory\CallbackInventoryListener;
+use quark\inventory\Inventory;
 use quark\inventory\SimpleInventory;
 use quark\inventory\VirtualInventory;
 use quark\inventory\VirtualInventoryInteraction;
+use quark\inventory\transaction\action\validator\CallbackSlotValidator;
+use quark\inventory\transaction\action\SlotChangeAction;
+use quark\inventory\transaction\InventoryTransaction;
+use quark\inventory\transaction\TransactionValidationException;
 use quark\item\Item;
 use quark\item\VanillaItems;
 use quark\math\Vector2;
 use quark\math\Vector3;
+use quark\world\Position;
+use quark\lang\Translatable;
+use quark\network\NetworkSessionManager;
 use quark\network\mcpe\convert\TypeConverter;
 use quark\network\mcpe\handler\InGamePacketHandler;
 use quark\network\mcpe\handler\DeathPacketHandler;
@@ -130,6 +143,157 @@ final class VirtualInventoryTest extends TestCase{
 		self::assertCount(0, $menu->getListeners());
 	}
 
+	public function testCloseDeadlineDisconnectsWithoutOpeningADeferredWindow() : void{
+		$menu = VirtualInventory::create(1, "Old");
+		$replacement = VirtualInventory::create(1, "Next");
+		$this->open($menu);
+		self::assertTrue($replacement->open($this->player));
+		$session = $this->player->getNetworkSession();
+		[$request] = $session->takePackets();
+		self::assertInstanceOf(VirtualContainerClosePacket::class, $request);
+		self::assertSame(Kind::REQUEST, $request->getKind());
+		self::assertSame($replacement, $this->player->getCurrentWindow()?->getInventory());
+		(new \ReflectionMethod(NetworkSessionManager::class, "expireVirtualCloses"))->invoke($session->deadlines, PHP_INT_MAX);
+		self::assertNotNull($session->disconnectReason);
+		self::assertSame([], $session->takePackets());
+		self::assertSame([], $replacement->getViewers());
+	}
+
+	public function testLegacyCloseDeadlineIsCancelledOnlyByTheMatchingAcknowledgement() : void{
+		$block = new BlockInventoryWindow($this->player, new SimpleInventory(1), new Position(0, 64, 0, null));
+		self::assertTrue($this->player->setCurrentWindow($block));
+		$windowId = $this->manager->getCurrentWindowId();
+		$session = $this->player->getNetworkSession();
+		$session->takePackets();
+		$menu = VirtualInventory::create(1, "Next");
+		self::assertTrue($menu->open($this->player));
+		self::assertTrue($this->manager->hasPendingCloseTimeout());
+		$this->handler->handleContainerClose(ContainerClosePacket::create(ContainerIds::INVENTORY, WindowTypes::CONTAINER, false));
+		self::assertTrue($this->manager->hasPendingCloseTimeout());
+		$this->handler->handleContainerClose(ContainerClosePacket::create($windowId, WindowTypes::CONTAINER, false));
+		self::assertFalse($this->manager->hasPendingCloseTimeout());
+		self::assertInstanceOf(VirtualContainerOpenPacket::class, array_pop($this->packets));
+		(new \ReflectionMethod(NetworkSessionManager::class, "expireVirtualCloses"))->invoke($session->deadlines, PHP_INT_MAX);
+		self::assertTrue($session->isConnected());
+	}
+
+	public function testOpenAndDirtySyncProtectTheirSnapshotsAcrossSendHooks() : void{
+		$menu = VirtualInventory::create(1, "Hooks");
+		$menu->setItem(0, VanillaItems::APPLE());
+		$session = $this->player->getNetworkSession();
+		$session->beforeSend = function(ClientboundPacket $packet) use ($menu, $session) : bool{
+			if($packet instanceof VirtualContainerOpenPacket){
+				$session->beforeSend = null;
+				$this->manager->syncAll();
+				$menu->setItem(0, VanillaItems::APPLE()->setCount(2));
+				$this->manager->flushPendingUpdates();
+			}
+			return true;
+		};
+		self::assertTrue($menu->open($this->player));
+		$open = array_pop($this->packets);
+		self::assertInstanceOf(VirtualContainerOpenPacket::class, $open);
+		self::assertSame(1, $open->getSlots()[0]->getItemStack()->getCount());
+		$session->takePackets();
+		$session->beforeSend = function(ClientboundPacket $packet) use ($menu, $session) : bool{
+			if($packet instanceof InventorySlotPacket){
+				$session->beforeSend = null;
+				$menu->setItem(0, VanillaItems::APPLE()->setCount(3));
+				$this->manager->flushPendingUpdates();
+			}
+			return true;
+		};
+		$this->manager->flushPendingUpdates();
+		$packets = $session->takePackets();
+		self::assertCount(1, $packets);
+		[$slot] = $packets;
+		self::assertInstanceOf(InventorySlotPacket::class, $slot);
+		self::assertSame(3, $slot->item->getItemStack()->getCount());
+	}
+
+	public function testSharedSlotRevisionRejectsReentryBeforeTheViewerIsNotified() : void{
+		$menu = VirtualInventory::create(1, "Shared revision");
+		$menu->setEditable();
+		$menu->setItem(0, VanillaItems::APPLE());
+		$oldId = 0;
+		$response = new \ArrayObject();
+		$menu->getListeners()->add(CallbackInventoryListener::onAnyChange(function(Inventory $inventory) use (&$oldId, $response) : void{
+			$response->append($this->request(-1, [new TakeStackRequestAction(
+				1, $this->slot(ContainerUIIds::VIRTUAL_CONTAINER, 0, $oldId), $this->slot(ContainerUIIds::CURSOR, 0)
+			)]));
+		}));
+		$oldId = $this->open($menu)->getSlots()[0]->getStackId();
+		$menu->setItem(0, VanillaItems::DIAMOND());
+		self::assertSame([ItemStackResponse::RESULT_ERROR], $response->getArrayCopy());
+		self::assertTrue($this->cursor->isSlotEmpty(0));
+		self::assertTrue($menu->getItem(0)->equalsExact(VanillaItems::DIAMOND()));
+	}
+
+	public function testChangedStackLimitDuringValidationRejectsBeforeAnySlotWrite() : void{
+		$menu = VirtualInventory::create(1, "Validation");
+		$menu->setEditable();
+		$validations = 0;
+		$menu->getSlotValidators()->add(new CallbackSlotValidator(static function(Inventory $inventory, Item $item, int $slot) use (&$validations) : ?TransactionValidationException{
+			if(++$validations === 2){
+				$inventory->setMaxStackSize(1);
+			}
+			return null;
+		}));
+		$this->main->setItem(0, VanillaItems::APPLE()->setCount(8));
+		$this->open($menu);
+		self::assertSame(ItemStackResponse::RESULT_ERROR, $this->request(-1, [new PlaceStackRequestAction(
+			8, $this->slot(ContainerUIIds::HOTBAR, 0), $this->slot(ContainerUIIds::VIRTUAL_CONTAINER, 0)
+		)]));
+		self::assertSame(8, $this->main->getItem(0)->getCount());
+		self::assertTrue($menu->isSlotEmpty(0));
+	}
+
+	public function testDuplicateIdsAreRejectedBeforeEitherRequestCanCommit() : void{
+		$menu = VirtualInventory::create(1, "Duplicate request");
+		$menu->setEditable();
+		$menu->setItem(0, VanillaItems::APPLE());
+		$this->open($menu);
+		$take = new TakeStackRequestAction(1, $this->slot(ContainerUIIds::VIRTUAL_CONTAINER, 0), $this->slot(ContainerUIIds::CURSOR, 0));
+		$request = new ItemStackRequest(-1, [$take], [], 0);
+		$this->handler->handleItemStackRequest(ItemStackRequestPacket::create([$request, $request]));
+		[$response] = $this->player->getNetworkSession()->takePackets();
+		self::assertInstanceOf(ItemStackResponsePacket::class, $response);
+		foreach($response->getResponses() as $result){
+			self::assertSame(ItemStackResponse::RESULT_ERROR, $result->getResult());
+		}
+		self::assertSame(ItemStackResponse::RESULT_ERROR, $this->request(-1, [$take]));
+		self::assertSame(1, $menu->getItem(0)->getCount());
+		self::assertTrue($this->cursor->isSlotEmpty(0));
+	}
+
+	public function testTransactionCannotCommitAgainFromItsOwnEvent() : void{
+		$menu = VirtualInventory::create(1, "Reentrant transaction");
+		$menu->setEditable();
+		$apple = VanillaItems::APPLE();
+		$menu->setItem(0, $apple);
+		$this->open($menu);
+		$window = $this->player->getCurrentWindow() ?? throw new \LogicException("Missing virtual window");
+		$cursor = $this->player->getPermanentWindow(PlayerInventoryType::CURSOR);
+		$transaction = new class($this->player, [
+			new SlotChangeAction($window, 0, $apple, VanillaItems::AIR()),
+			new SlotChangeAction($cursor, 0, VanillaItems::AIR(), $apple)
+		]) extends InventoryTransaction{
+			public bool $nestedRejected = false;
+			protected function callExecuteEvent() : bool{
+				try{
+					$this->execute();
+				}catch(TransactionValidationException){
+					$this->nestedRejected = true;
+				}
+				return true;
+			}
+		};
+		$transaction->execute();
+		self::assertTrue($transaction->nestedRejected);
+		self::assertTrue($menu->isSlotEmpty(0));
+		self::assertTrue($this->cursor->getItem(0)->equalsExact($apple));
+	}
+
 	public function testReadonlyCallbackRunsOnceAndOnlyAfterCompleteValidation() : void{
 		$menu = VirtualInventory::create(2, "Shop");
 		$menu->setItem(0, VanillaItems::DIAMOND()->setCount(8));
@@ -184,7 +348,8 @@ final class VirtualInventoryTest extends TestCase{
 		$old = $this->open($menu);
 		$request = new ItemStackRequest(-1, [new TakeStackRequestAction(1,
 			$this->slot(ContainerUIIds::VIRTUAL_CONTAINER, 0), $this->slot(ContainerUIIds::CURSOR, 0))], [], 0);
-		self::assertTrue($this->handler->handleItemStackRequest(ItemStackRequestPacket::create([$request, $request])));
+		$queued = new ItemStackRequest(-3, $request->getActions(), [], 0);
+		self::assertTrue($this->handler->handleItemStackRequest(ItemStackRequestPacket::create([$request, $queued])));
 		self::assertCount(2, $this->packets);
 		[$response, $close] = $this->packets;
 		$this->packets = [];
@@ -408,13 +573,52 @@ final class VirtualTestSession extends NetworkSession{
 	public array $packets = [];
 	public InventoryManager $manager;
 	public bool $supportsVirtual = true;
+	public ?string $disconnectReason = null;
+	public NetworkSessionManager $deadlines;
+	public VirtualTestPlayer $viewer;
+	/** @var (\Closure(ClientboundPacket) : bool)|null */
+	public ?\Closure $beforeSend = null;
 
 	// @phpstan-ignore constructor.missingParentCall (No socket or server is needed by this fixture.)
-	public function __construct(private TypeConverter $converter, private \Logger $testLogger){}
+	public function __construct(private TypeConverter $converter, private \Logger $testLogger){
+		$this->deadlines = new NetworkSessionManager();
+		$this->deadlines->add($this);
+	}
 	public function getTypeConverter() : TypeConverter{ return $this->converter; }
 	public function getLogger() : \Logger{ return $this->testLogger; }
 	public function getInvManager() : InventoryManager{ return $this->manager; }
 	public function canOpenVirtualInventory() : bool{ return $this->supportsVirtual && $this->isConnected(); }
+	public function isConnected() : bool{ return $this->disconnectReason === null; }
+
+	public function setVirtualCloseTimeout(bool $pending) : void{
+		if($pending){
+			$this->deadlines->startVirtualCloseTimeout($this);
+		}else{
+			$this->deadlines->cancelVirtualCloseTimeout($this);
+		}
+	}
+
+	public function disconnectWithError(Translatable|string $reason, Translatable|string|null $disconnectScreenMessage = null) : void{
+		$this->disconnectReason = is_string($reason) ? $reason : $reason->getText();
+		$this->viewer->removeCurrentWindow();
+		$this->manager->dispose();
+	}
+
+	/** @param list<ClientboundPacket> $packets */
+	public function sendDataPacketGroup(array $packets, \Closure $condition) : bool{
+		foreach($packets as $packet){
+			if($this->beforeSend !== null && !($this->beforeSend)($packet)){
+				return false;
+			}
+		}
+		if(!$this->isConnected() || !$condition()){
+			return false;
+		}
+		foreach($packets as $packet){
+			$this->sendDataPacket($packet);
+		}
+		return true;
+	}
 
 	public function sendDataPacket(ClientboundPacket|\quark\network\mcpe\protocol\EncodedPacket $packet, bool $immediate = false) : bool{
 		if(!$packet instanceof ClientboundPacket){
@@ -445,6 +649,7 @@ final class VirtualTestPlayer extends Player{
 
 	// @phpstan-ignore constructor.missingParentCall (No world or server is needed by this fixture.)
 	public function __construct(private VirtualTestSession $testSession){
+		$testSession->viewer = $this;
 		$this->logger = $testSession->getLogger();
 		$this->hotbar = new Hotbar();
 		$this->spawned = true;

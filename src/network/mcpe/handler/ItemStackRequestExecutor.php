@@ -119,8 +119,8 @@ class ItemStackRequestExecutor{
 	/**
 	 * @throws ItemStackRequestProcessException
 	 */
-	private function matchItemStack(Inventory $inventory, int $slotId, int $clientItemStackId) : void{
-		$info = $this->inventoryManager->getItemStackInfo($inventory, $slotId);
+	private function matchItemStack(Inventory $inventory, int $slotId, int $clientItemStackId, ?ItemStackInfo $info = null) : void{
+		$info ??= $this->inventoryManager->getItemStackInfo($inventory, $slotId);
 		if($info === null){
 			throw new AssumptionFailedError("The inventory is tracked and the slot is valid, so this should not be null");
 		}
@@ -145,7 +145,6 @@ class ItemStackRequestExecutor{
 		$slotId = $info->getSlotId();
 		if($containerId === ContainerUIIds::VIRTUAL_CONTAINER && $this->virtualWindow === null){
 			$this->closedVirtualReference = true;
-			$this->inventoryManager->recordVirtualRequest($this->request->getRequestId());
 			throw new ItemStackRequestProcessException("Virtual inventory session is closed");
 		}
 		if($this->virtualWindow !== null && ($container->getDynamicId() !== null || !match($containerId){
@@ -162,15 +161,14 @@ class ItemStackRequestExecutor{
 		}
 		[$window, $slot] = $windowAndSlot;
 		$inventory = $window->getInventory();
-		if(!$inventory->slotExists($slot)){
-			throw new ItemStackRequestProcessException("No such inventory slot :" . $this->prettyInventoryAndSlot($inventory, $slot));
-		}
-		$builder = $this->builder->getActionBuilder($window);
 
 		if($this->virtualWindow !== null){
 			$windowKey = spl_object_id($window);
-			$stack = $this->inventoryManager->getItemStackInfo($inventory, $slot) ??
-				throw new ItemStackRequestProcessException("Slot has no authoritative stack ID");
+			$stack = $this->inventoryManager->getItemStackInfo($inventory, $slot);
+			if($stack === null){
+				$this->inventoryManager->reconcileStackRequestSlot($window, $slot);
+				throw new ItemStackRequestProcessException("Slot has no current authoritative stack ID");
+			}
 			$this->observedSlots[$windowKey][$slot] ??= [$window, $stack];
 			$written = isset($this->writtenSlots[$windowKey][$slot]);
 			if($info->getStackId() === $this->request->getRequestId()){
@@ -178,21 +176,22 @@ class ItemStackRequestExecutor{
 					throw new ItemStackRequestProcessException("Current request ID refers to an untouched slot");
 				}
 			}elseif($written){
+				$builder = $this->builder->getActionBuilder($window);
 				$current = $builder->getItem($slot);
 				if(!$current->isNull() || $info->getStackId() !== 0){
 					if(!$current->canStackWith($inventory->getItem($slot))){
 						throw new ItemStackRequestProcessException("Original stack ID refers to a replaced stack");
 					}
-					$this->matchItemStack($inventory, $slot, $info->getStackId());
+					$this->matchItemStack($inventory, $slot, $info->getStackId(), $stack);
 				}
 			}else{
-				$this->matchItemStack($inventory, $slot, $info->getStackId());
+				$this->matchItemStack($inventory, $slot, $info->getStackId(), $stack);
 			}
 		}elseif($info->getStackId() !== $this->request->getRequestId()){ //the itemstack may have been modified by the current request
 			$this->matchItemStack($inventory, $slot, $info->getStackId());
 		}
 
-		return [$builder, $slot];
+		return [$builder ?? $this->builder->getActionBuilder($window), $slot];
 	}
 
 	private function writeSlot(SlotChangeActionBuilder $builder, int $slot, Item $item) : void{
@@ -516,14 +515,17 @@ class ItemStackRequestExecutor{
 			return false;
 		}
 
-		$transaction->validate();
-		if(!$this->virtualObservationIsCurrent()){
-			return false;
-		}
 		$inventory = $window->getInventory();
 		$allowed = true;
 		foreach($slots as $slot){
 			$allowed = $inventory->canEditSlot($this->player, $slot) && $allowed;
+		}
+		if(!$inventory->hasInteractionCallback()){
+			return $allowed;
+		}
+		$transaction->validate();
+		if(!$this->virtualObservationIsCurrent()){
+			return false;
 		}
 		return $inventory->handleInteraction(new VirtualInventoryInteraction($window, $slots, $transaction->getActions())) &&
 			$allowed && $this->virtualObservationIsCurrent();

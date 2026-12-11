@@ -23,9 +23,11 @@ declare(strict_types=1);
 
 namespace quark\inventory;
 
+use pocketmine\network\mcpe\protocol\types\inventory\ItemStack;
 use pocketmine\network\mcpe\protocol\types\VirtualContainerCloseCause;
 use quark\item\Item;
 use quark\item\VanillaItems;
+use quark\network\mcpe\convert\TypeConverter;
 use quark\player\InventoryWindow;
 use quark\player\Player;
 use quark\plugin\Plugin;
@@ -43,6 +45,12 @@ final class VirtualInventory extends SimpleInventory{
 	private array $opening = [];
 	private bool $editable = false;
 	private bool $closingAll = false;
+	/** @var array<int, int> */
+	private array $slotRevisions = [];
+	private int $revision = 0;
+	/** @var array<int, ItemStack> */
+	private array $networkSlots = [];
+	private ?TypeConverter $networkConverter = null;
 
 	/** @phpstan-var (\Closure(VirtualInventoryInteraction) : bool)|null */
 	private ?\Closure $interactionCallback = null;
@@ -84,7 +92,7 @@ final class VirtualInventory extends SimpleInventory{
 		$title ??= $this->title;
 		self::validateTitle($title);
 		$id = spl_object_id($player);
-		if(isset($this->opening[$id]) || $this->closingAll || ($this->owner !== null && !$this->owner->isEnabled()) || !$player->isConnected()){
+		if(isset($this->opening[$id]) || !$this->canOpenWindow() || !$player->isConnected()){
 			return false;
 		}
 
@@ -141,7 +149,16 @@ final class VirtualInventory extends SimpleInventory{
 		$id = spl_object_id($window->getViewer());
 		if(($this->windows[$id] ?? null) === $window){
 			unset($this->windows[$id]);
+			if($this->windows === []){
+				$this->networkSlots = [];
+				$this->networkConverter = null;
+			}
 		}
+	}
+
+	/** @internal */
+	public function canOpenWindow() : bool{
+		return !$this->closingAll && ($this->owner === null || $this->owner->isEnabled());
 	}
 
 	/** @internal */
@@ -188,6 +205,11 @@ final class VirtualInventory extends SimpleInventory{
 		$this->interactionCallback = $callback;
 	}
 
+	/** @internal */
+	public function hasInteractionCallback() : bool{
+		return $this->interactionCallback !== null;
+	}
+
 	/** @phpstan-param (\Closure(Player, VirtualContainerCloseCause) : void)|null $callback */
 	public function setCloseCallback(?\Closure $callback) : void{
 		$this->closeCallback = $callback;
@@ -232,6 +254,40 @@ final class VirtualInventory extends SimpleInventory{
 		}
 	}
 
+	protected function internalSetItem(int $index, Item $item) : void{
+		$this->writeSlot($index, $item->isNull() ? null : $item);
+	}
+
+	private function writeSlot(int $slot, ?Item $item) : void{
+		$this->slots[$slot] = $item;
+		$this->slotRevisions[$slot] = ++$this->revision;
+		unset($this->networkSlots[$slot]);
+	}
+
+	/** @internal */
+	public function getSlotRevision(int $slot) : int{
+		return $this->slotRevisions[$slot] ?? 0;
+	}
+
+	/** @internal */
+	public function getRevision() : int{
+		return $this->revision;
+	}
+
+	/** @internal */
+	public function getNetworkStack(int $slot, TypeConverter $converter) : ItemStack{
+		$item = $this->slots[$slot];
+		if($item === null){
+			static $empty = null;
+			return $empty ??= ItemStack::null();
+		}
+		$this->networkConverter ??= $converter;
+		if($this->networkConverter !== $converter){
+			return $converter->coreItemStackToNet(clone $item);
+		}
+		return $this->networkSlots[$slot] ??= $converter->coreItemStackToNet(clone $item);
+	}
+
 	/** @param array<int, Item> $items */
 	public function setContents(array $items) : void{
 		for($slot = 0, $size = $this->getSize(); $slot < $size; ++$slot){
@@ -259,10 +315,34 @@ final class VirtualInventory extends SimpleInventory{
 		}
 
 		foreach($changes as $slot => [, $item]){
-			$this->slots[$slot] = $item;
+			$this->writeSlot($slot, $item);
 		}
+		$failure = null;
 		foreach($changes as $slot => [$old]){
-			$this->onSlotChange($slot, $old ?? VanillaItems::AIR());
+			$this->notifySlotListeners($slot, $old ?? VanillaItems::AIR(), $failure);
+		}
+		if($failure !== null){
+			throw $failure;
+		}
+	}
+
+	protected function onSlotChange(int $index, Item $before) : void{
+		$failure = null;
+		$this->notifySlotListeners($index, $before, $failure);
+		if($failure !== null){
+			throw $failure;
+		}
+	}
+
+	private function notifySlotListeners(int $slot, Item $old, ?\Throwable &$failure) : void{
+		foreach($this->listeners as $listener){
+			if($this->listeners->contains($listener)){
+				try{
+					$listener->onSlotChange($this, $slot, $old);
+				}catch(\Throwable $e){
+					$failure ??= $e;
+				}
+			}
 		}
 	}
 
