@@ -26,6 +26,7 @@ namespace quark\block;
 use quark\block\utils\Ageable;
 use quark\block\utils\AgeableTrait;
 use quark\block\utils\BlockEventHelper;
+use quark\block\utils\CropGrowthHelper;
 use quark\block\utils\StaticSupportTrait;
 use quark\item\Fertilizer;
 use quark\item\Item;
@@ -55,15 +56,25 @@ class Sugarcane extends Flowable implements Ageable{
 	private function grow(Position $pos, ?Player $player = null) : bool{
 		$grew = false;
 		$world = $pos->getWorld();
-		for($y = 1; $y < 3; ++$y){
-			if(!$world->isInWorld($pos->x, $pos->y + $y, $pos->z)){
+		$x = $pos->getFloorX();
+		$y = $pos->getFloorY();
+		$z = $pos->getFloorZ();
+		$source = $world->getBlockStateIdAt($x, $y, $z);
+		for($targetY = $y + 1; $targetY <= $y + 2; ++$targetY){
+			if(!$world->isInWorld($x, $targetY, $z)){
 				break;
 			}
-			$b = $world->getBlockAt($pos->x, $pos->y + $y, $pos->z);
+			$b = $world->getBlockAt($x, $targetY, $z);
 			if($b->getTypeId() === BlockTypeIds::AIR){
 				if(BlockEventHelper::grow($b, VanillaBlocks::SUGARCANE(), $player)){
 					$grew = true;
 				}else{
+					break;
+				}
+				if($world->getBlockStateIdAt($x, $y, $z) !== $source){
+					return $grew;
+				}
+				if(!$world->getBlockAt($x, $targetY, $z)->hasSameTypeId($this)){
 					break;
 				}
 			}elseif(!$b->hasSameTypeId($this)){
@@ -71,7 +82,9 @@ class Sugarcane extends Flowable implements Ageable{
 			}
 		}
 		$this->age = 0;
-		$world->setBlock($pos, $this);
+		if($this->getStateId() !== $source && $world->getBlockStateIdAt($x, $y, $z) === $source){
+			$world->setBlockAt($x, $y, $z, $this);
+		}
 		return $grew;
 	}
 
@@ -107,11 +120,13 @@ class Sugarcane extends Flowable implements Ageable{
 				return;
 			}
 
-			if($this->age === self::MAX_AGE){
+			$world = $this->position->getWorld();
+			$steps = CropGrowthHelper::getGrowthSteps($world->getBlockGrowthMultiplier($this->getTypeId()), 1, self::MAX_AGE + 1 - $this->age);
+			if($this->age + $steps > self::MAX_AGE){
 				$this->grow($this->position);
-			}else{
-				++$this->age;
-				$this->position->getWorld()->setBlock($this->position, $this);
+			}elseif($steps !== 0){
+				$this->age += $steps;
+				$world->setBlock($this->position, $this);
 			}
 		}
 	}

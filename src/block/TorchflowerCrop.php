@@ -27,6 +27,7 @@ use quark\block\utils\BlockEventHelper;
 use quark\block\utils\CropGrowthHelper;
 use quark\block\utils\StaticSupportTrait;
 use quark\data\runtime\RuntimeDataDescriber;
+use quark\event\block\BlockGrowEvent;
 use quark\item\Fertilizer;
 use quark\item\Item;
 use quark\item\VanillaItems;
@@ -79,8 +80,21 @@ final class TorchflowerCrop extends Flowable{
 	}
 
 	public function onRandomTick() : void{
-		if(CropGrowthHelper::canGrow($this)){
+		$steps = CropGrowthHelper::getFarmlandGrowthSteps($this, $this->ready ? 1 : 2);
+		if($steps === 1){
 			BlockEventHelper::grow($this, $this->getNextState(), null);
+		}elseif($steps === 2){
+			if(!BlockGrowEvent::hasHandlers()){
+				BlockEventHelper::grow($this, VanillaBlocks::TORCHFLOWER(), null);
+				return;
+			}
+			$next = (clone $this)->setReady(true);
+			$expected = $next->getStateId();
+			$pos = $this->position;
+			if(BlockEventHelper::grow($this, $next, null) &&
+				$pos->getWorld()->getBlockStateIdAt($pos->getFloorX(), $pos->getFloorY(), $pos->getFloorZ()) === $expected){
+				BlockEventHelper::grow($next, VanillaBlocks::TORCHFLOWER(), null);
+			}
 		}
 	}
 

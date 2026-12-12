@@ -99,7 +99,9 @@ final class PitcherCrop extends Flowable implements Ageable{
 	}
 
 	public function onRandomTick() : void{
-		if(CropGrowthHelper::canGrow($this)){
+		if($this->age < self::MAX_AGE){
+			CropGrowthHelper::growAges($this, CropGrowthHelper::getFarmlandGrowthSteps($this, self::MAX_AGE - $this->age));
+		}elseif(CropGrowthHelper::canGrow($this)){
 			$this->grow(null);
 		}
 	}

@@ -26,6 +26,7 @@ namespace quark\block;
 use quark\block\utils\Ageable;
 use quark\block\utils\AgeableTrait;
 use quark\block\utils\BlockEventHelper;
+use quark\block\utils\CropGrowthHelper;
 use quark\block\utils\StaticSupportTrait;
 use quark\block\utils\SupportType;
 use quark\data\runtime\RuntimeDataDescriber;
@@ -115,7 +116,7 @@ class CaveVines extends Flowable implements Ageable{
 			$this->position->getWorld()->setBlock($this->position, $this->setHead($head));
 		}
 
-		if($this->age < self::MAX_AGE && mt_rand(1, 10) === 1){
+		if($this->age < self::MAX_AGE && CropGrowthHelper::rollGrowth($this->position->getWorld()->getBlockGrowthMultiplier($this->getTypeId()), 10)){
 			$growthPos = $this->position->getSide(Facing::DOWN);
 			$world = $growthPos->getWorld();
 			if($world->isInWorld($growthPos->getFloorX(), $growthPos->getFloorY(), $growthPos->getFloorZ())){

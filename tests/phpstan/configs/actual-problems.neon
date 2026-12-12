@@ -409,42 +409,6 @@ parameters:
 			path: ../../../src/block/SnowLayer.php
 
 		-
-			message: '#^Parameter \#1 \$x of method quark\\world\\World\:\:getBlockAt\(\) expects int, float\|int given\.$#'
-			identifier: argument.type
-			count: 1
-			path: ../../../src/block/Sugarcane.php
-
-		-
-			message: '#^Parameter \#1 \$x of method quark\\world\\World\:\:isInWorld\(\) expects int, float\|int given\.$#'
-			identifier: argument.type
-			count: 1
-			path: ../../../src/block/Sugarcane.php
-
-		-
-			message: '#^Parameter \#2 \$y of method quark\\world\\World\:\:getBlockAt\(\) expects int, float\|int given\.$#'
-			identifier: argument.type
-			count: 1
-			path: ../../../src/block/Sugarcane.php
-
-		-
-			message: '#^Parameter \#2 \$y of method quark\\world\\World\:\:isInWorld\(\) expects int, float\|int given\.$#'
-			identifier: argument.type
-			count: 1
-			path: ../../../src/block/Sugarcane.php
-
-		-
-			message: '#^Parameter \#3 \$z of method quark\\world\\World\:\:getBlockAt\(\) expects int, float\|int given\.$#'
-			identifier: argument.type
-			count: 1
-			path: ../../../src/block/Sugarcane.php
-
-		-
-			message: '#^Parameter \#3 \$z of method quark\\world\\World\:\:isInWorld\(\) expects int, float\|int given\.$#'
-			identifier: argument.type
-			count: 1
-			path: ../../../src/block/Sugarcane.php
-
-		-
 			message: '#^Parameter \#1 \$x of class quark\\math\\Vector3 constructor expects float\|int, int\|null given\.$#'
 			identifier: argument.type
 			count: 1

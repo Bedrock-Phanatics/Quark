@@ -26,6 +26,7 @@ namespace quark\block;
 use quark\block\utils\Ageable;
 use quark\block\utils\AgeableTrait;
 use quark\block\utils\BlockEventHelper;
+use quark\block\utils\CropGrowthHelper;
 use quark\block\utils\HorizontalFacing;
 use quark\block\utils\HorizontalFacingTrait;
 use quark\block\utils\WoodType;
@@ -97,12 +98,13 @@ class CocoaBlock extends Flowable implements Ageable, HorizontalFacing{
 	}
 
 	public function onRandomTick() : void{
-		if(mt_rand(1, 5) === 1){
-			$this->grow();
+		if($this->age < self::MAX_AGE){
+			$multiplier = $this->position->getWorld()->getBlockGrowthMultiplier($this->getTypeId());
+			CropGrowthHelper::growAges($this, CropGrowthHelper::getGrowthSteps($multiplier, 5, self::MAX_AGE - $this->age));
 		}
 	}
 
-	private function grow(?Player $player = null) : bool{
+	private function grow(?Player $player) : bool{
 		if($this->age < self::MAX_AGE){
 			$block = clone $this;
 			$block->age++;

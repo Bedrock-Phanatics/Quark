@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace quark;
 
+use quark\block\BlockTypeIds;
+use quark\block\utils\CropGrowthHelper;
 use quark\block\utils\HopperConfig;
 use quark\entity\object\ExperienceOrb;
 use quark\entity\object\ItemEntity;
@@ -20,6 +22,8 @@ use function array_push;
 use function array_replace_recursive;
 use function array_slice;
 use function count;
+use function constant;
+use function defined;
 use function explode;
 use function filter_var;
 use function get_debug_type;
@@ -51,6 +55,7 @@ use function strpos;
 use function strrev;
 use function strspn;
 use function strtolower;
+use function strtoupper;
 use function substr;
 use function substr_count;
 use function substr_replace;
@@ -772,11 +777,42 @@ final class CoreConfig{
 						self::validateShape($value[$field], 0, "$path.$field");
 					}
 				}
+				if(array_key_exists("crop-growth-multiplier", $value)){
+					self::validateCropGrowthMultiplier($value["crop-growth-multiplier"], "$path.crop-growth-multiplier");
+				}
+				if(array_key_exists("block-growth-multipliers", $value)){
+					$multipliers = $value["block-growth-multipliers"];
+					$tablePath = "$path.block-growth-multipliers";
+					if(!is_array($multipliers) || $multipliers !== [] && array_is_list($multipliers)){
+						throw new \InvalidArgumentException("Invalid $tablePath: expected table");
+					}
+					foreach(Utils::promoteKeys($multipliers) as $blockName => $multiplier){
+						self::getCropGrowthBlockTypeId($blockName, $tablePath);
+						self::validateCropGrowthMultiplier($multiplier, "$tablePath.$blockName");
+					}
+				}
 				if(isset($value["difficulty"]) && is_string($value["difficulty"]) && World::getDifficultyFromString($value["difficulty"]) < 0){
 					throw new \InvalidArgumentException("Invalid $path.difficulty: expected peaceful, easy, normal, or hard");
 				}
 			}
 		}
+	}
+
+	/** @internal */
+	public static function getCropGrowthBlockTypeId(int|string $name, string $path = "block-growth-multipliers") : int{
+		if(!is_string($name) || preg_match('/^[a-z][a-z0-9_]*$/D', $name) !== 1 ||
+			!defined($constant = BlockTypeIds::class . "::" . strtoupper($name)) ||
+			($id = constant($constant)) === BlockTypeIds::FIRST_UNUSED_BLOCK_ID || !is_int($id)){
+			throw new \InvalidArgumentException("Invalid $path.$name: expected a lowercase BlockTypeIds name");
+		}
+		return $id;
+	}
+
+	private static function validateCropGrowthMultiplier(mixed $value, string $path) : void{
+		if(!is_int($value) && !is_float($value)){
+			throw new \InvalidArgumentException("Invalid $path: expected a number");
+		}
+		CropGrowthHelper::validateMultiplier($value, $path);
 	}
 
 	/** @param array<string, mixed> $data */

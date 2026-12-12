@@ -24,6 +24,7 @@ declare(strict_types=1);
 namespace quark\block;
 
 use quark\block\utils\RandomOffsetGenerator;
+use quark\block\utils\CropGrowthHelper;
 use quark\block\utils\StaticSupportTrait;
 use quark\block\utils\SupportType;
 use quark\data\runtime\RuntimeDataDescriber;
@@ -37,12 +38,12 @@ use quark\math\Facing;
 use quark\math\Vector3;
 use quark\player\Player;
 use quark\world\BlockTransaction;
-use function count;
 use function gmp_add;
 use function gmp_and;
 use function gmp_intval;
 use function gmp_mul;
 use function gmp_xor;
+use function intdiv;
 use function min;
 use function mt_rand;
 use const PHP_INT_MAX;
@@ -54,6 +55,8 @@ class Bamboo extends Transparent{
 	public const SMALL_LEAVES = 1;
 	public const LARGE_LEAVES = 2;
 
+	private const MIN_NATURAL_HEIGHT = 12;
+	private const MAX_NATURAL_HEIGHT = 16;
 	private const OFFSET_MIN = -4 / 16;
 	private const OFFSET_MAX = 4 / 16;
 	private const OFFSET_STEPS = 16;
@@ -120,7 +123,7 @@ class Bamboo extends Transparent{
 	}
 
 	private static function getMaxHeight(int $x, int $z) : int{
-		return 12 + (self::getOffsetSeed($x, 0, $z) % 5);
+		return self::MIN_NATURAL_HEIGHT + self::getOffsetSeed($x, 0, $z) % (self::MAX_NATURAL_HEIGHT - self::MIN_NATURAL_HEIGHT + 1);
 	}
 
 	public function getModelPositionOffset() : ?Vector3{
@@ -169,19 +172,31 @@ class Bamboo extends Transparent{
 		return false;
 	}
 
-	private function grow(int $maxHeight, int $growAmount, ?Player $player) : bool{
+	private function grow(int $maxHeight, int $growAmount, ?Player $player, bool $natural = false, bool $readyTip = false) : bool{
 		$world = $this->position->getWorld();
-		if(!$world->getBlock($this->position->up())->canBeReplaced()){
+		$x = $this->position->getFloorX();
+		$y = $this->position->getFloorY();
+		$z = $this->position->getFloorZ();
+		if(!$world->isInWorld($x, $y + 1, $z) || !$world->getBlockAt($x, $y + 1, $z)->canBeReplaced()){
 			return false;
 		}
 
 		$height = 1;
-		while($world->getBlock($this->position->subtract(0, $height, 0))->hasSameTypeId($this)){
+		while($world->getBlockAt($x, $y - $height, $z)->hasSameTypeId($this)){
 			if(++$height >= $maxHeight){
 				return false;
 			}
 		}
 
+		$growAmount = min($growAmount, $maxHeight - $height);
+		for($i = 2; $i <= $growAmount; ++$i){
+			if(!$world->isInWorld($x, $y + $i, $z) ||
+				($natural && $world->getFullLightAt($x, $y + $i - 1, $z) < 9) ||
+				!$world->getBlockAt($x, $y + $i, $z)->canBeReplaced()){
+				$growAmount = $i - 1;
+				break;
+			}
+		}
 		$newHeight = $height + $growAmount;
 
 		$stemBlock = (clone $this)->setReady(false)->setLeafSize(self::NO_LEAVES);
@@ -206,14 +221,17 @@ class Bamboo extends Transparent{
 			$newBlocks[] = $bigLeavesBlock;
 			$newBlocks[] = $bigLeavesBlock;
 			$newBlocks[] = $smallLeavesBlock;
-			for($i = 0, $max = min($growAmount, $newHeight - count($newBlocks)); $i < $max; ++$i){
+			for($i = 0, $max = ($height < 4 ? $newHeight - 3 : $growAmount); $i < $max; ++$i){
 				$newBlocks[] = $stemBlock; //to replace the bottom blocks that currently have leaves
 			}
 		}
 
 		$tx = new BlockTransaction($world);
 		foreach($newBlocks as $idx => $newBlock){
-			$tx->addBlock($this->position->subtract(0, $idx - $growAmount, 0), $newBlock);
+			if($idx === 0 && $readyTip && $newHeight < $maxHeight){
+				$newBlock = (clone $newBlock)->setReady(true);
+			}
+			$tx->addBlockAt($x, $y + $growAmount - $idx, $z, $newBlock);
 		}
 
 		$ev = new StructureGrowEvent($this, $tx, $player);
@@ -231,12 +249,29 @@ class Bamboo extends Transparent{
 
 	public function onRandomTick() : void{
 		$world = $this->position->getWorld();
-		if($this->ready){
+		//Each new segment takes two growth steps, including the ready state.
+		$steps = CropGrowthHelper::getGrowthSteps($world->getBlockGrowthMultiplier($this->getTypeId()), 1, 2 * self::MAX_NATURAL_HEIGHT);
+		if($steps === 0){
+			return;
+		}
+		$wasReady = $this->ready;
+		$steps += (int) $wasReady;
+		$segments = intdiv($steps, 2);
+		if($segments > 0){
+			$stateId = $this->getStateId();
 			$this->ready = false;
-			if($world->getFullLight($this->position) < 9 || !$this->grow(self::getMaxHeight($this->position->getFloorX(), $this->position->getFloorZ()), 1, null)){
-				$world->setBlock($this->position, $this);
+			if($world->getFullLight($this->position) < 9 || !$this->grow(
+				self::getMaxHeight($this->position->getFloorX(), $this->position->getFloorZ()),
+				$segments,
+				null,
+				natural: true,
+				readyTip: ($steps % 2) !== 0
+			)){
+				if($wasReady && $world->getBlockStateIdAt($this->position->getFloorX(), $this->position->getFloorY(), $this->position->getFloorZ()) === $stateId){
+					$world->setBlock($this->position, $this);
+				}
 			}
-		}elseif($world->getBlock($this->position->up())->canBeReplaced()){
+		}elseif($this->getSide(Facing::UP)->canBeReplaced()){
 			$this->ready = true;
 			$world->setBlock($this->position, $this);
 		}

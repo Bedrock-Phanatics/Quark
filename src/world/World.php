@@ -55,8 +55,10 @@ use quark\block\tile\Spawnable;
 use quark\block\tile\Tile;
 use quark\block\tile\TileFactory;
 use quark\block\UnknownBlock;
+use quark\block\utils\CropGrowthHelper;
 use quark\block\utils\SupportType;
 use quark\block\VanillaBlocks;
+use quark\CoreConfig;
 use quark\data\bedrock\BiomeIds;
 use quark\data\bedrock\block\BlockStateData;
 use quark\data\bedrock\block\BlockStateDeserializeException;
@@ -465,6 +467,9 @@ class World implements ChunkManager{
 	private int $activationChunkRadius = 0;
 	private int $inactiveTickInterval = 20;
 	private int $tickedBlocksPerSubchunkPerTick = self::DEFAULT_TICKED_BLOCKS_PER_SUBCHUNK_PER_TICK;
+	private float $cropGrowthMultiplier = 1.0;
+	/** @var array<int, float> */
+	private array $blockGrowthMultipliers = [];
 	/** @var list<int|string> */
 	private array $disabledRandomTickBlocks = [];
 	/** @phpstan-var array<int, true>|null */
@@ -682,12 +687,16 @@ class World implements ChunkManager{
 		$this->weatherCycle = $this->hasWeather && $cfg->getPropertyBool(YmlServerProperties::WEATHER_CYCLE, true);
 		$this->lightningChance = max(0, $cfg->getPropertyInt(YmlServerProperties::WEATHER_LIGHTNING_CHANCE, 100000));
 		$this->lightningFire = $cfg->getPropertyBool(YmlServerProperties::WEATHER_LIGHTNING_FIRE, true);
-		/** @var array<string, array{tick-radius?: int, random-ticks-per-subchunk?: int}> $worlds */
+		/** @var array<string, array{tick-radius?: int, random-ticks-per-subchunk?: int, crop-growth-multiplier?: float|int, block-growth-multipliers?: array<string, float|int>}> $worlds */
 		$worlds = $cfg->getProperty(YmlServerProperties::WORLDS, []);
 		$worldSettings = $worlds[$name] ?? [];
 		$this->chunkTickRadius = min($this->server->getViewDistance(), $worldSettings["tick-radius"] ?? $cfg->getPropertyInt(YmlServerProperties::CHUNKS_TICK_RADIUS, 3));
 		$this->viewDistanceLimit = $this->server->getWorldViewDistanceLimit($this->folderName);
 		$this->tickedBlocksPerSubchunkPerTick = $worldSettings["random-ticks-per-subchunk"] ?? $cfg->getPropertyInt(YmlServerProperties::CHUNKS_RANDOM_TICKS_PER_SUBCHUNK, self::DEFAULT_TICKED_BLOCKS_PER_SUBCHUNK_PER_TICK);
+		$this->setCropGrowthMultiplier($worldSettings["crop-growth-multiplier"] ?? 1.0);
+		foreach(Utils::promoteKeys($worldSettings["block-growth-multipliers"] ?? []) as $blockName => $multiplier){
+			$this->setBlockGrowthMultiplier(CoreConfig::getCropGrowthBlockTypeId($blockName), $multiplier);
+		}
 		/** @var list<int|string> $disabledRandomTickBlocks */
 		$disabledRandomTickBlocks = $cfg->getProperty(YmlServerProperties::CHUNKS_DISABLED_RANDOM_TICK_BLOCKS, []);
 		$this->disabledRandomTickBlocks = $disabledRandomTickBlocks;
@@ -1637,6 +1646,30 @@ class World implements ChunkManager{
 		}
 		foreach($this->players as $player){
 			$player->requestChunkReorder();
+		}
+	}
+
+	public function getCropGrowthMultiplier() : float{
+		return $this->cropGrowthMultiplier;
+	}
+
+	public function setCropGrowthMultiplier(float $multiplier) : void{
+		CropGrowthHelper::validateMultiplier($multiplier);
+		$this->cropGrowthMultiplier = $multiplier;
+	}
+
+	/** Returns the effective multiplier, including the world default if no block override is set. */
+	public function getBlockGrowthMultiplier(int $blockTypeId) : float{
+		return $this->blockGrowthMultipliers[$blockTypeId] ?? $this->cropGrowthMultiplier;
+	}
+
+	/** Sets a block override. Pass null to inherit the world multiplier again. */
+	public function setBlockGrowthMultiplier(int $blockTypeId, ?float $multiplier) : void{
+		if($multiplier === null){
+			unset($this->blockGrowthMultipliers[$blockTypeId]);
+		}else{
+			CropGrowthHelper::validateMultiplier($multiplier);
+			$this->blockGrowthMultipliers[$blockTypeId] = $multiplier;
 		}
 	}
 

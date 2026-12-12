@@ -25,6 +25,7 @@ namespace quark\block;
 
 use quark\block\utils\Ageable;
 use quark\block\utils\AgeableTrait;
+use quark\block\utils\CropGrowthHelper;
 use quark\block\utils\FortuneDropHelper;
 use quark\block\utils\StaticSupportTrait;
 use quark\block\utils\SupportType;
@@ -100,7 +101,7 @@ class NetherVines extends Flowable implements Ageable{
 	}
 
 	public function onRandomTick() : void{
-		if($this->age < self::MAX_AGE && mt_rand(1, 10) === 1){
+		if($this->age < self::MAX_AGE && CropGrowthHelper::rollGrowth($this->position->getWorld()->getBlockGrowthMultiplier($this->getTypeId()), 10)){
 			if($this->getSide($this->growthFace)->canBeReplaced()){
 				$this->grow(null);
 			}

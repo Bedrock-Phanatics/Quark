@@ -24,6 +24,7 @@ declare(strict_types=1);
 namespace quark\world;
 
 use PHPUnit\Framework\TestCase;
+use quark\block\BlockTypeIds;
 use quark\block\Button;
 use quark\block\VanillaBlocks;
 use quark\entity\Entity;
@@ -104,6 +105,11 @@ final class WorldManagerFilesTest extends TestCase{
 			[worlds."lobby.v6"]
 			tick-radius = 0
 			random-ticks-per-subchunk = 0
+			crop-growth-multiplier = 2.5
+
+			[worlds."lobby.v6".block-growth-multipliers]
+			sugarcane = 8
+			wheat = 0.0
 
 			[worlds.factions]
 			tick-radius = 12
@@ -226,6 +232,25 @@ final class WorldManagerFilesTest extends TestCase{
 			self::assertSame($randomTicks, $reloaded->getRandomTicksPerSubchunk());
 			self::assertTrue($this->manager->unloadWorld($reloaded));
 		}
+	}
+
+	public function testCropGrowthConfigIsRestoredOnWorldReload() : void{
+		$name = "lobby.v6";
+		self::assertTrue($this->manager->generateWorld($name, WorldCreationOptions::create(), false));
+		$world = $this->manager->getWorldByName($name) ?? self::fail("Missing test world");
+		self::assertSame(2.5, $world->getCropGrowthMultiplier());
+		self::assertSame(2.5, $world->getBlockGrowthMultiplier(BlockTypeIds::CACTUS));
+		self::assertSame(0.0, $world->getBlockGrowthMultiplier(BlockTypeIds::WHEAT));
+		self::assertSame(8.0, $world->getBlockGrowthMultiplier(BlockTypeIds::SUGARCANE));
+		$world->setCropGrowthMultiplier(10.0);
+		$world->setBlockGrowthMultiplier(BlockTypeIds::SUGARCANE, null);
+		self::assertSame(10.0, $world->getBlockGrowthMultiplier(BlockTypeIds::SUGARCANE));
+		self::assertTrue($this->manager->unloadWorld($world));
+		self::assertTrue($this->manager->loadWorld($name));
+		$world = $this->manager->getWorldByName($name) ?? self::fail("Missing reloaded world");
+		self::assertSame(2.5, $world->getCropGrowthMultiplier());
+		self::assertSame(8.0, $world->getBlockGrowthMultiplier(BlockTypeIds::SUGARCANE));
+		self::assertTrue($this->manager->unloadWorld($world));
 	}
 
 	public function testRandomBlockTicksAreIndependentOfEntityAndScheduledBlockUpdates() : void{

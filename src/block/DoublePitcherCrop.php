@@ -104,7 +104,7 @@ final class DoublePitcherCrop extends DoublePlant implements Ageable{
 
 	public function onRandomTick() : void{
 		//only the bottom half of the plant can grow randomly
-		if(CropGrowthHelper::canGrow($this) && !$this->top){
+		if(!$this->top && $this->age < self::MAX_AGE && CropGrowthHelper::canGrow($this)){
 			$this->grow(null);
 		}
 	}

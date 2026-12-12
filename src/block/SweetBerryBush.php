@@ -26,6 +26,7 @@ namespace quark\block;
 use quark\block\utils\Ageable;
 use quark\block\utils\AgeableTrait;
 use quark\block\utils\BlockEventHelper;
+use quark\block\utils\CropGrowthHelper;
 use quark\block\utils\FortuneDropHelper;
 use quark\block\utils\StaticSupportTrait;
 use quark\entity\Entity;
@@ -109,10 +110,9 @@ class SweetBerryBush extends Flowable implements Ageable{
 	}
 
 	public function onRandomTick() : void{
-		if($this->age < self::STAGE_MATURE && mt_rand(0, 2) === 1){
-			$block = clone $this;
-			++$block->age;
-			BlockEventHelper::grow($this, $block, null);
+		if($this->age < self::STAGE_MATURE){
+			$multiplier = $this->position->getWorld()->getBlockGrowthMultiplier($this->getTypeId());
+			CropGrowthHelper::growAges($this, CropGrowthHelper::getGrowthSteps($multiplier, 3, self::STAGE_MATURE - $this->age, vanillaWinningRoll: 1));
 		}
 	}
 

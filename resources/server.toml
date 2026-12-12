@@ -255,3 +255,10 @@ names = []
 # preset = ''
 # difficulty = 'normal'
 # dimension = 'minecraft:overworld'
+# Crop growth defaults to 1.0. A value of 0 pauses natural growth.
+# crop-growth-multiplier = 5.0
+#
+# Individual blocks override the world rate. Use lowercase BlockTypeIds names.
+# [worlds.example.block-growth-multipliers]
+# sugarcane = 10.0
+# melon_stem = 2.5

@@ -30,7 +30,9 @@ use quark\data\runtime\RuntimeDataDescriber;
 use quark\item\Item;
 use quark\item\VanillaItems;
 use quark\math\Facing;
+use function array_key_first;
 use function array_rand;
+use function count;
 
 abstract class Stem extends Crops{
 	protected int $facing = Facing::UP;
@@ -65,28 +67,53 @@ abstract class Stem extends Crops{
 	}
 
 	public function onRandomTick() : void{
-		if($this->facing === Facing::UP && CropGrowthHelper::canGrow($this)){
-			$world = $this->position->getWorld();
-			if($this->age < self::MAX_AGE){
-				$block = clone $this;
-				++$block->age;
-				BlockEventHelper::grow($this, $block, null);
-			}else{
-				$grow = $this->getPlant();
-				foreach(Facing::HORIZONTAL as $side){
-					if($this->getSide($side)->hasSameTypeId($grow)){
-						return;
-					}
-				}
+		if($this->facing !== Facing::UP){
+			return;
+		}
+		if($this->age < self::MAX_AGE){
+			CropGrowthHelper::growAges($this, CropGrowthHelper::getFarmlandGrowthSteps($this, self::MAX_AGE - $this->age));
+			return;
+		}
 
-				$facing = Facing::HORIZONTAL[array_rand(Facing::HORIZONTAL)];
-				$side = $this->getSide($facing);
-				if($side->getTypeId() === BlockTypeIds::AIR && $side->getSide(Facing::DOWN)->hasTypeTag(BlockTypeTags::DIRT)){
-					if(BlockEventHelper::grow($side, $grow, null)){
-						$this->position->getWorld()->setBlock($this->position, $this->setFacing($facing));
-					}
+		$world = $this->position->getWorld();
+		$multiplier = $world->getBlockGrowthMultiplier($this->getTypeId());
+		if($multiplier <= 1.0 && !CropGrowthHelper::canGrow($this)){
+			return;
+		}
+		$fruit = $this->getPlant();
+		$sides = [];
+		foreach(Facing::HORIZONTAL as $facing){
+			$side = $this->getSide($facing);
+			if($side->hasSameTypeId($fruit)){
+				return;
+			}
+			$sides[$facing] = $side;
+		}
+
+		if($multiplier <= 1.0){
+			$facing = Facing::HORIZONTAL[array_rand(Facing::HORIZONTAL)];
+			$side = $sides[$facing];
+			if($side->getTypeId() !== BlockTypeIds::AIR || !$side->getSide(Facing::DOWN)->hasTypeTag(BlockTypeTags::DIRT)){
+				return;
+			}
+		}else{
+			foreach($sides as $facing => $side){
+				if($side->getTypeId() !== BlockTypeIds::AIR || !$side->getSide(Facing::DOWN)->hasTypeTag(BlockTypeTags::DIRT)){
+					unset($sides[$facing]);
 				}
 			}
+			if($sides === [] || !CropGrowthHelper::rollGrowth($multiplier, 4 * CropGrowthHelper::farmlandGrowthOdds($this), count($sides)) ||
+				!CropGrowthHelper::hasEnoughLight($this)){
+				return;
+			}
+			$facing = count($sides) === 1 ? array_key_first($sides) : array_rand($sides);
+			$side = $sides[$facing];
+		}
+		$stateId = $this->getStateId();
+		if(BlockEventHelper::grow($side, $fruit, null) &&
+			$world->getBlockStateIdAt($this->position->getFloorX(), $this->position->getFloorY(), $this->position->getFloorZ()) === $stateId &&
+			$world->getBlock($side->position)->hasSameTypeId($fruit)){
+			$world->setBlock($this->position, $this->setFacing($facing));
 		}
 	}
 

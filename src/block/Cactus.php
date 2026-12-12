@@ -26,6 +26,7 @@ namespace quark\block;
 use quark\block\utils\Ageable;
 use quark\block\utils\AgeableTrait;
 use quark\block\utils\BlockEventHelper;
+use quark\block\utils\CropGrowthHelper;
 use quark\block\utils\StaticSupportTrait;
 use quark\block\utils\SupportType;
 use quark\entity\Entity;
@@ -80,12 +81,15 @@ class Cactus extends Transparent implements Ageable{
 	}
 
 	public function onRandomTick() : void{
+		$world = $this->position->getWorld();
+		$steps = CropGrowthHelper::getGrowthSteps($world->getBlockGrowthMultiplier($this->getTypeId()), 1, self::MAX_AGE + 1 - $this->age);
+		if($steps === 0){
+			return;
+		}
 		$up = $this->getSide(Facing::UP);
 		if($up->getTypeId() !== BlockTypeIds::AIR){
 			return;
 		}
-
-		$world = $this->position->getWorld();
 
 		if(!$world->isInWorld($up->position->x, $up->position->y, $up->position->z)){
 			return;
@@ -96,7 +100,7 @@ class Cactus extends Transparent implements Ageable{
 			$height++;
 		}
 
-		if($this->age === 9){
+		if($this->age <= 9 && $this->age + $steps > 9){
 			$canGrowFlower = true;
 			foreach(Facing::HORIZONTAL as $side){
 				if($up->getSide($side)->isSolid()){
@@ -108,8 +112,17 @@ class Cactus extends Transparent implements Ageable{
 			if($canGrowFlower){
 				$chance = $height >= self::MAX_HEIGHT ? 25 : 10;
 				if(mt_rand(1, 100) <= $chance){
-					if(BlockEventHelper::grow($up, VanillaBlocks::CACTUS_FLOWER(), null)){
+					$source = $this->getStateId();
+					$grew = BlockEventHelper::grow($up, VanillaBlocks::CACTUS_FLOWER(), null);
+					if($world->getBlockStateIdAt($this->position->getFloorX(), $this->position->getFloorY(), $this->position->getFloorZ()) !== $source){
+						return;
+					}
+					if($grew){
 						$this->age = 0;
+					}else{
+						$this->age = 9;
+					}
+					if($this->getStateId() !== $source){
 						$world->setBlock($this->position, $this, update: false);
 					}
 					return;
@@ -117,14 +130,20 @@ class Cactus extends Transparent implements Ageable{
 			}
 		}
 
-		if($this->age === self::MAX_AGE){
-			$this->age = 0;
-
+		if($this->age + $steps > self::MAX_AGE){
+			$source = $this->getStateId();
 			if($height < self::MAX_HEIGHT){
 				BlockEventHelper::grow($up, VanillaBlocks::CACTUS(), null);
+				if($world->getBlockStateIdAt($this->position->getFloorX(), $this->position->getFloorY(), $this->position->getFloorZ()) !== $source){
+					return;
+				}
 			}
+			if($this->age === 0){
+				return;
+			}
+			$this->age = 0;
 		}else{
-			++$this->age;
+			$this->age += $steps;
 		}
 		$world->setBlock($this->position, $this, update: false);
 	}

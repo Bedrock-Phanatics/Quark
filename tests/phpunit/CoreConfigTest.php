@@ -228,6 +228,11 @@ final class CoreConfigTest extends TestCase{
 		yield "hoppers.transfer-cooldown" => [["hoppers" => ["transfer-cooldown" => 0]]];
 		yield "hoppers.items-per-transfer" => [["hoppers" => ["items-per-transfer" => 65]]];
 		yield "hoppers.max-updates-per-tick" => [["hoppers" => ["max-updates-per-tick" => -1]]];
+		yield "worlds.farm.crop-growth-multiplier" => [["worlds" => ["farm" => ["crop-growth-multiplier" => "2.5"]]]];
+		yield "worlds.farm.block-growth-multipliers" => [["worlds" => ["farm" => ["block-growth-multipliers" => [1, 2]]]]];
+		yield "worlds.farm.block-growth-multipliers.10518" => [["worlds" => ["farm" => ["block-growth-multipliers" => [10518 => 1]]]]];
+		yield "worlds.farm.block-growth-multipliers.sugar_cane" => [["worlds" => ["farm" => ["block-growth-multipliers" => ["sugar_cane" => 1]]]]];
+		yield "worlds.farm.block-growth-multipliers.wheat" => [["worlds" => ["farm" => ["block-growth-multipliers" => ["wheat" => -0.1]]]]];
 	}
 
 	public function testViewDistancesAcceptTheirLimitsAndAnyWorldName() : void{

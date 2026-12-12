@@ -72,10 +72,8 @@ abstract class Crops extends Flowable implements Crop{
 	}
 
 	public function onRandomTick() : void{
-		if($this->age < self::MAX_AGE && CropGrowthHelper::canGrow($this)){
-			$block = clone $this;
-			++$block->age;
-			BlockEventHelper::grow($this, $block, null);
+		if($this->age < self::MAX_AGE){
+			CropGrowthHelper::growAges($this, CropGrowthHelper::getFarmlandGrowthSteps($this, self::MAX_AGE - $this->age));
 		}
 	}
 }

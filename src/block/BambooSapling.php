@@ -23,6 +23,7 @@ declare(strict_types=1);
 
 namespace quark\block;
 
+use quark\block\utils\CropGrowthHelper;
 use quark\block\utils\StaticSupportTrait;
 use quark\data\runtime\RuntimeDataDescriber;
 use quark\event\block\StructureGrowEvent;
@@ -97,10 +98,18 @@ final class BambooSapling extends Flowable{
 
 	public function onRandomTick() : void{
 		$world = $this->position->getWorld();
-		if($this->ready){
+		$steps = CropGrowthHelper::getGrowthSteps($world->getBlockGrowthMultiplier($this->getTypeId()), 1, 2);
+		if($steps === 0){
+			return;
+		}
+		$wasReady = $this->ready;
+		if($wasReady || $steps === 2){
+			$stateId = $this->getStateId();
 			$this->ready = false;
 			if($world->getFullLight($this->position) < 9 || !$this->grow(null)){
-				$world->setBlock($this->position, $this);
+				if($wasReady && $world->getBlockStateIdAt($this->position->getFloorX(), $this->position->getFloorY(), $this->position->getFloorZ()) === $stateId){
+					$world->setBlock($this->position, $this);
+				}
 			}
 		}elseif($world->getBlock($this->position->up())->canBeReplaced()){
 			$this->ready = true;

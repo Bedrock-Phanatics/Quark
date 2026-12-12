@@ -25,6 +25,7 @@ namespace quark\block;
 
 use quark\block\utils\Ageable;
 use quark\block\utils\AgeableTrait;
+use quark\block\utils\CropGrowthHelper;
 use quark\block\utils\StaticSupportTrait;
 use quark\entity\projectile\Projectile;
 use quark\event\block\StructureGrowEvent;
@@ -163,7 +164,7 @@ final class ChorusFlower extends Flowable implements Ageable{
 	public function onRandomTick() : void{
 		$world = $this->position->getWorld();
 
-		if($this->age >= self::MAX_AGE){
+		if($this->age >= self::MAX_AGE || !CropGrowthHelper::rollGrowth($world->getBlockGrowthMultiplier($this->getTypeId()), 1)){
 			return;
 		}
 

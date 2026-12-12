@@ -24,13 +24,12 @@ declare(strict_types=1);
 namespace quark\block;
 
 use quark\block\utils\AgeableTrait;
-use quark\block\utils\BlockEventHelper;
+use quark\block\utils\CropGrowthHelper;
 use quark\block\utils\Crop;
 use quark\block\utils\FortuneDropHelper;
 use quark\block\utils\StaticSupportTrait;
 use quark\item\Item;
 use quark\math\Facing;
-use function mt_rand;
 
 class NetherWartPlant extends Flowable implements Crop{
 	use AgeableTrait;
@@ -51,10 +50,9 @@ class NetherWartPlant extends Flowable implements Crop{
 	}
 
 	public function onRandomTick() : void{
-		if($this->age < self::MAX_AGE && mt_rand(0, 10) === 0){ //Still growing
-			$block = clone $this;
-			$block->age++;
-			BlockEventHelper::grow($this, $block, null);
+		if($this->age < self::MAX_AGE){
+			$multiplier = $this->position->getWorld()->getBlockGrowthMultiplier($this->getTypeId());
+			CropGrowthHelper::growAges($this, CropGrowthHelper::getGrowthSteps($multiplier, 11, self::MAX_AGE - $this->age));
 		}
 	}
 
