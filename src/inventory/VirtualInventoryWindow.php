@@ -27,7 +27,9 @@ use pocketmine\network\mcpe\protocol\types\VirtualContainerCloseCause;
 use quark\player\InventoryWindow;
 use quark\player\Player;
 
-/** @internal */
+/**
+ * @internal
+ */
 final class VirtualInventoryWindow extends InventoryWindow{
 	private ?VirtualContainerCloseCause $closeCause = null;
 

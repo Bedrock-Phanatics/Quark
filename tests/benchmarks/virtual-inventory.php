@@ -86,7 +86,7 @@ final class CaptureSession extends NetworkSession{
 
 	/**
 	 * @param list<ClientboundPacket> $packets
-	 * @param Closure() : bool $condition
+	 * @param Closure() : bool        $condition
 	 */
 	public function sendDataPacketGroup(array $packets, Closure $condition) : bool{
 		if(!$condition()){
@@ -139,7 +139,7 @@ final class CaptureViewer extends Player{
 
 /**
  * @param list<CaptureViewer> $viewers
- * @param Closure() : void $operation
+ * @param Closure() : void    $operation
  * @return array{float, int, int, int}
  */
 function measure(array $viewers, Closure $operation) : array{
@@ -207,7 +207,9 @@ function runSample(TypeConverter $converter, int $size, int $viewerCount, bool $
 	return [$open, $single, $batched];
 }
 
-/** @return array{float, int, int, int} */
+/**
+ * @return array{float, int, int, int}
+ */
 function runTransactionSample(TypeConverter $converter, int $size, int $transactionCount) : array{
 	$inventory = VirtualInventory::create($size, "Bench");
 	$inventory->setEditable();

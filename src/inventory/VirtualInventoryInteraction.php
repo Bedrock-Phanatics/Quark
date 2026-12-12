@@ -29,11 +29,13 @@ use quark\item\Item;
 use quark\player\InventoryWindow;
 use quark\player\Player;
 
-/** A server-validated proposal available before any items are transferred. */
+/**
+ * A server-validated proposal available before any items are transferred.
+ */
 final class VirtualInventoryInteraction{
 	/**
 	 * @internal
-	 * @param list<int> $slots
+	 * @param list<int>                   $slots
 	 * @param array<int, InventoryAction> $actions
 	 */
 	public function __construct(

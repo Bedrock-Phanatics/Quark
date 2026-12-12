@@ -6,20 +6,15 @@ namespace quark\network\mcpe;
 
 use PHPUnit\Framework\TestCase;
 use pocketmine\network\mcpe\protocol\ClientboundPacket;
+use pocketmine\network\mcpe\protocol\ContainerClosePacket;
 use pocketmine\network\mcpe\protocol\InventorySlotPacket;
 use pocketmine\network\mcpe\protocol\ItemStackRequestPacket;
 use pocketmine\network\mcpe\protocol\ItemStackResponsePacket;
 use pocketmine\network\mcpe\protocol\PlayerAuthInputPacket;
 use pocketmine\network\mcpe\protocol\serializer\BitSet;
-use pocketmine\network\mcpe\protocol\VirtualContainerClosePacket;
-use pocketmine\network\mcpe\protocol\VirtualContainerOpenPacket;
-use pocketmine\network\mcpe\protocol\ContainerClosePacket;
-use pocketmine\network\mcpe\protocol\types\inventory\ContainerIds;
-use pocketmine\network\mcpe\protocol\types\inventory\WindowTypes;
 use pocketmine\network\mcpe\protocol\types\InputMode;
 use pocketmine\network\mcpe\protocol\types\InteractionMode;
-use pocketmine\network\mcpe\protocol\types\PlayerAuthInputFlags;
-use pocketmine\network\mcpe\protocol\types\PlayMode;
+use pocketmine\network\mcpe\protocol\types\inventory\ContainerIds;
 use pocketmine\network\mcpe\protocol\types\inventory\ContainerUIIds;
 use pocketmine\network\mcpe\protocol\types\inventory\FullContainerName;
 use pocketmine\network\mcpe\protocol\types\inventory\ItemStack;
@@ -31,35 +26,43 @@ use pocketmine\network\mcpe\protocol\types\inventory\stackrequest\PlaceStackRequ
 use pocketmine\network\mcpe\protocol\types\inventory\stackrequest\SwapStackRequestAction;
 use pocketmine\network\mcpe\protocol\types\inventory\stackrequest\TakeStackRequestAction;
 use pocketmine\network\mcpe\protocol\types\inventory\stackresponse\ItemStackResponse;
+use pocketmine\network\mcpe\protocol\types\inventory\WindowTypes;
+use pocketmine\network\mcpe\protocol\types\PlayerAuthInputFlags;
+use pocketmine\network\mcpe\protocol\types\PlayMode;
 use pocketmine\network\mcpe\protocol\types\VirtualContainerCloseCause as Cause;
 use pocketmine\network\mcpe\protocol\types\VirtualContainerCloseRequestKind as Kind;
-use quark\inventory\Hotbar;
+use pocketmine\network\mcpe\protocol\VirtualContainerClosePacket;
+use pocketmine\network\mcpe\protocol\VirtualContainerOpenPacket;
 use quark\block\inventory\window\BlockInventoryWindow;
 use quark\inventory\CallbackInventoryListener;
+use quark\inventory\Hotbar;
 use quark\inventory\Inventory;
 use quark\inventory\SimpleInventory;
-use quark\inventory\VirtualInventory;
-use quark\inventory\VirtualInventoryInteraction;
-use quark\inventory\transaction\action\validator\CallbackSlotValidator;
 use quark\inventory\transaction\action\SlotChangeAction;
+use quark\inventory\transaction\action\validator\CallbackSlotValidator;
 use quark\inventory\transaction\InventoryTransaction;
 use quark\inventory\transaction\TransactionValidationException;
+use quark\inventory\VirtualInventory;
+use quark\inventory\VirtualInventoryInteraction;
 use quark\item\Item;
 use quark\item\VanillaItems;
+use quark\lang\Translatable;
 use quark\math\Vector2;
 use quark\math\Vector3;
-use quark\world\Position;
-use quark\lang\Translatable;
-use quark\network\NetworkSessionManager;
 use quark\network\mcpe\convert\TypeConverter;
-use quark\network\mcpe\handler\InGamePacketHandler;
 use quark\network\mcpe\handler\DeathPacketHandler;
+use quark\network\mcpe\handler\InGamePacketHandler;
+use quark\network\NetworkSessionManager;
 use quark\player\Player;
 use quark\player\PlayerInventoryType;
 use quark\player\PlayerInventoryWindow;
 use quark\plugin\Plugin;
+use quark\world\Position;
 use Random\Engine\Mt19937;
 use Random\Randomizer;
+use function array_pop;
+use function is_string;
+use const PHP_INT_MAX;
 
 final class VirtualInventoryTest extends TestCase{
 	private VirtualTestPlayer $player;
@@ -74,8 +77,8 @@ final class VirtualInventoryTest extends TestCase{
 
 	protected function setUp() : void{
 		[$this->player, $session, $this->manager, $this->handler] = $this->createViewer();
-		$this->packets =& $session->packets;
-		$this->drops =& $this->player->drops;
+		$this->packets = &$session->packets;
+		$this->drops = &$this->player->drops;
 		$this->main = $this->player->main;
 		$this->cursor = $this->player->cursor;
 	}
@@ -567,7 +570,9 @@ final class VirtualInventoryTest extends TestCase{
 	}
 }
 
-/** @internal */
+/**
+ * @internal
+ */
 final class VirtualTestSession extends NetworkSession{
 	/** @var list<ClientboundPacket> */
 	public array $packets = [];
@@ -620,7 +625,7 @@ final class VirtualTestSession extends NetworkSession{
 		return true;
 	}
 
-	public function sendDataPacket(ClientboundPacket|\quark\network\mcpe\protocol\EncodedPacket $packet, bool $immediate = false) : bool{
+	public function sendDataPacket(ClientboundPacket|protocol\EncodedPacket $packet, bool $immediate = false) : bool{
 		if(!$packet instanceof ClientboundPacket){
 			throw new \LogicException("Unexpected encoded packet in test");
 		}
@@ -640,7 +645,9 @@ final class VirtualTestSession extends NetworkSession{
 	}
 }
 
-/** @internal */
+/**
+ * @internal
+ */
 final class VirtualTestPlayer extends Player{
 	public readonly SimpleInventory $main;
 	public readonly SimpleInventory $cursor;
@@ -668,6 +675,6 @@ final class VirtualTestPlayer extends Player{
 	public function isSpectator() : bool{ return false; }
 	public function setUsingItem(bool $value) : void{}
 	public function setRotation(float $yaw, float $pitch) : void{}
-	public function handleMovement(\quark\math\Vector3 $newPos) : void{}
+	public function handleMovement(Vector3 $newPos) : void{}
 	public function dropItem(Item $item) : void{ $this->drops[] = clone $item; }
 }
