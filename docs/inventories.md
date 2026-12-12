@@ -74,6 +74,31 @@ Bedrock identifies open and close packets with a connection-scoped session ID. S
 
 Quark holds at most one deferred open per connection. After a virtual close starts, the connection has ten seconds to finish the handshake. The same deadline applies when a legacy close blocks a virtual open. On timeout Quark disconnects the session and releases the deferred view.
 
+### Benchmarks and InvMenu comparison
+
+InvMenu 4.8.1 also uses Bedrock virtual containers for chests and double chests. Its open translator fills the open packet with empty stacks and relies on PocketMine's inventory sync to deliver the items. Quark includes the items and their stack IDs in the open packet. [InvMenu 4.8.1 source](https://github.com/Muqsit/InvMenu/tree/f57a953be2baf7c0da9e082b0b10327b9ecbf8da) · [InvMenu open translator](https://github.com/Muqsit/InvMenu/blob/f57a953be2baf7c0da9e082b0b10327b9ecbf8da/src/muqsit/invmenu/type/graphic/network/VirtualInvMenuGraphicNetworkTranslator.php)
+
+The packet-size comparison encodes InvMenu's actual translated open plus one modeled full contents packet using the same Bedrock 2259 codec as Quark. Each slot holds two apples, with the title `Bench` and stack IDs 1 through the slot count. The counts exclude compression, transport headers, and any extra PocketMine sync traffic.
+
+| Slots | Quark opening | InvMenu opening with one contents packet |
+|---:|---:|---:|
+| 27 | 1 packet, 524 bytes | 2 packets, 753 bytes |
+| 54 | 1 packet, 1,037 bytes | 2 packets, 1,482 bytes |
+
+The timing benchmark compares Quark's initial native implementation (`935d8e1e6`) with the hardened implementation. InvMenu execution time was unmeasured. These are PHP 8.4.27 capture-only medians with 54 slots and no live network I/O. Opens and updates used 500 simulated viewers and nine runs. The request test used one viewer and seven runs.
+
+| Workload | Initial Quark | Hardened Quark |
+|---|---:|---:|
+| Open for 500 viewers | 90.916 ms | 27.889 ms |
+| Update one slot for 500 viewers | 3.845 ms | 2.652 ms |
+| Update eight slots for 500 viewers | 25.053 ms | 15.931 ms |
+| Process 20,000 accepted requests | 3,526.677 ms | 2,556.554 ms |
+
+```sh
+php tests/benchmarks/virtual-inventory.php --path=virtual --slots=54 --viewers=500 --runs=9
+php tests/benchmarks/virtual-inventory.php --slots=54 --transactions=20000 --runs=7
+```
+
 ## Window types
 
 | Window | Used for |
