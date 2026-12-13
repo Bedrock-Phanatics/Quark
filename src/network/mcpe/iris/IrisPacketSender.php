@@ -11,7 +11,7 @@ final class IrisPacketSender implements PacketSender{
 	public function __construct(private IrisInterface $interface, private int $id){}
 
 	public function send(string $payload, bool $immediate, ?int $receiptId) : void{
-		$this->interface->send($this->id, $payload, $receiptId);
+		$this->interface->send($this->id, $payload, $immediate, $receiptId);
 	}
 
 	public function close(string $reason = "unknown reason") : void{

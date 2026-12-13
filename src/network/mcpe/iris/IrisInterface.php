@@ -6,6 +6,7 @@ namespace quark\network\mcpe\iris;
 
 use Iris\Server as Listener;
 use pocketmine\network\mcpe\protocol\types\CompressionAlgorithm;
+use pocketmine\snooze\SleeperNotifier;
 use quark\network\mcpe\compression\NativeCompressor;
 use quark\network\mcpe\convert\TypeConverter;
 use quark\network\mcpe\EntityEventBroadcaster;
@@ -34,6 +35,8 @@ final class IrisInterface implements NetworkInterface{
 	private ?int $notifierId = null;
 	private bool $running = false;
 	private bool $dispatching = false;
+	private SleeperNotifier $notifier;
+	private bool $flushPending = false;
 	private int $events = 0;
 
 	/** @var array<int, array{string, int}> */
@@ -68,6 +71,8 @@ final class IrisInterface implements NetworkInterface{
 			$this->running = true;
 			$entry = $this->server->getTickSleeper()->addNotifier($this->process(...));
 			$this->notifierId = $entry->getNotifierId();
+			$this->notifier = $entry->createNotifier();
+			$this->flushPending = false;
 			$thread = new IrisWakeupThread($this->listener->fd(), $entry);
 			if(!$thread->start()){
 				throw new \RuntimeException("Failed to start Iris wakeup thread");
@@ -109,6 +114,7 @@ final class IrisInterface implements NetworkInterface{
 			return;
 		}
 		$this->dispatching = true;
+		$this->flushPending = false;
 		try{
 			$this->listener->poll();
 			while($this->running && ($event = $this->listener->next()) !== null){
@@ -209,13 +215,19 @@ final class IrisInterface implements NetworkInterface{
 		}
 	}
 
-	public function send(int $id, string $payload, ?int $receipt) : void{
+	public function send(int $id, string $payload, bool $immediate, ?int $receipt) : void{
 		if(!isset($this->sessions[$id])){
 			return;
 		}
 		if(!isset($this->deferred[$id]) && $this->write($id, $payload, $receipt)){
 			if(!$this->dispatching && $this->running){
-				$this->listener->flush();
+				if($immediate || $this->events >= self::EVENTS_PER_TICK){
+					$this->listener->flush();
+				}elseif(!$this->flushPending){
+					// Snooze runs notifications before sleeping. poll() flushes queued chunks first.
+					$this->flushPending = true;
+					$this->notifier->wakeupSleeper();
+				}
 			}
 			return;
 		}
