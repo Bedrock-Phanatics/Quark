@@ -7,12 +7,15 @@ namespace quark\block;
 use PHPUnit\Framework\TestCase;
 use pocketmine\world\format\LightArray;
 use quark\block\utils\Ageable;
+use quark\block\utils\CropGrowthHelper;
 use quark\event\block\BlockGrowEvent;
 use quark\event\block\StructureGrowEvent;
 use quark\event\EventPriority;
 use quark\event\HandlerListManager;
 use quark\event\RegisteredListener;
+use quark\item\VanillaItems;
 use quark\math\Facing;
+use quark\math\Vector3;
 use quark\plugin\Plugin;
 use quark\pulse\Pulse;
 use quark\world\redstone\RedstoneHarness;
@@ -91,7 +94,6 @@ final class CropGrowthTest extends TestCase{
 	}
 
 	public function testMeasuredAgeRatesIncludeVanillaAndFractionalMultipliers() : void{
-		$crop = VanillaBlocks::NETHER_WART()->setAge(0);
 		$trials = 8000;
 		mt_srand(12601);
 		$vanilla = 0;
@@ -99,13 +101,10 @@ final class CropGrowthTest extends TestCase{
 			$vanilla += (int) (mt_rand(0, 10) === 0);
 		}
 		foreach([0.0, 0.5, 1.0, 5.5, 16.5, PHP_FLOAT_MAX] as $multiplier){
-			$this->world->setCropGrowthMultiplier($multiplier);
 			mt_srand(12601);
 			$progress = 0;
 			for($i = 0; $i < $trials; ++$i){
-				$this->plant($crop);
-				$this->tick();
-				$progress += $this->age();
+				$progress += CropGrowthHelper::getGrowthSteps($multiplier, 11, NetherWartPlant::MAX_AGE);
 			}
 			if($multiplier === 1.0){
 				self::assertSame($vanilla, $progress);
@@ -113,6 +112,10 @@ final class CropGrowthTest extends TestCase{
 				self::assertEqualsWithDelta(min(3, $multiplier / 11) * $trials, $progress, $multiplier === 0.0 || $multiplier === PHP_FLOAT_MAX ? 0.0 : 150.0);
 			}
 		}
+		$this->world->setCropGrowthMultiplier(PHP_FLOAT_MAX);
+		$this->plant(VanillaBlocks::NETHER_WART());
+		$this->tick();
+		self::assertSame(NetherWartPlant::MAX_AGE, $this->age());
 	}
 
 	public function testFarmlandCropsStillRequireLightAndRespondToHydration() : void{
@@ -201,6 +204,105 @@ final class CropGrowthTest extends TestCase{
 		}
 	}
 
+	public function testGrowthEventCannotOverwriteAChangedBlockOrRedirectTheNextStage() : void{
+		$world = $this->world;
+		$world->setCropGrowthMultiplier(100.0);
+		$this->plant(VanillaBlocks::NETHER_WART());
+		$list = HandlerListManager::global()->getListFor(BlockGrowEvent::class);
+		$list->register(new RegisteredListener(
+			static function(BlockGrowEvent $event) use ($world) : void{
+				$next = $event->getNewState();
+				self::assertInstanceOf(NetherWartPlant::class, $next);
+				if($next->getAge() === 1){
+					$event->getBlock()->position($world, 3, self::Y, 1);
+					$next->position($world, 2, self::Y, 1);
+				}else{
+					$world->setBlockAt(1, self::Y, 1, VanillaBlocks::STONE(), false);
+				}
+			},
+			EventPriority::NORMAL, $this->plugin, false, Pulse::zone("test.crop_growth")
+		));
+		$this->tick();
+		self::assertSame(BlockTypeIds::STONE, $world->getBlockAt(1, self::Y, 1)->getTypeId());
+		self::assertSame(BlockTypeIds::AIR, $world->getBlockAt(2, self::Y, 1)->getTypeId());
+		self::assertSame(BlockTypeIds::AIR, $world->getBlockAt(3, self::Y, 1)->getTypeId());
+	}
+
+	public function testSugarcaneDoesNotGrowAboveASourceRemovedByAListener() : void{
+		$world = $this->world;
+		$world->setCropGrowthMultiplier(100.0);
+		$world->setBlockAt(1, self::Y - 1, 1, VanillaBlocks::SAND(), false);
+		$world->setBlockAt(2, self::Y - 1, 1, VanillaBlocks::WATER(), false);
+		$this->plant(VanillaBlocks::SUGARCANE());
+		HandlerListManager::global()->getListFor(BlockGrowEvent::class)->register(new RegisteredListener(
+			static function(BlockGrowEvent $event) use ($world) : void{
+				$world->setBlockAt(1, self::Y, 1, VanillaBlocks::AIR(), false);
+			},
+			EventPriority::NORMAL, $this->plugin, false, Pulse::zone("test.crop_growth")
+		));
+		$this->tick();
+		self::assertSame(BlockTypeIds::AIR, $world->getBlockAt(1, self::Y + 1, 1)->getTypeId());
+		self::assertSame(BlockTypeIds::AIR, $world->getBlockAt(1, self::Y + 2, 1)->getTypeId());
+	}
+
+	public function testBambooGrowthAbortsIfAListenerOccupiesPartOfTheColumn() : void{
+		$world = $this->world;
+		$world->setCropGrowthMultiplier(20.0);
+		$world->setBlockAt(1, self::Y - 1, 1, VanillaBlocks::DIRT(), false);
+		$this->plant(VanillaBlocks::BAMBOO());
+		$list = HandlerListManager::global()->getListFor(StructureGrowEvent::class);
+		$listener = new RegisteredListener(
+			static function(StructureGrowEvent $event) use ($world) : void{
+				$world->setBlockAt(1, self::Y + 2, 1, VanillaBlocks::STONE(), false);
+			},
+			EventPriority::NORMAL, $this->plugin, false, Pulse::zone("test.crop_growth")
+		);
+		$list->register($listener);
+		$this->tick();
+		self::assertSame(BlockTypeIds::BAMBOO, $world->getBlockAt(1, self::Y, 1)->getTypeId());
+		self::assertSame(BlockTypeIds::AIR, $world->getBlockAt(1, self::Y + 1, 1)->getTypeId());
+		self::assertSame(BlockTypeIds::STONE, $world->getBlockAt(1, self::Y + 2, 1)->getTypeId());
+		$list->unregister($listener);
+
+		$list->register(new RegisteredListener(
+			static function(StructureGrowEvent $event) : void{
+				$event->getTransaction()->addBlockAt(1, self::Y + 1, 1, VanillaBlocks::BAMBOO()->setLeafSize(Bamboo::LARGE_LEAVES));
+			},
+			EventPriority::NORMAL, $this->plugin, false, Pulse::zone("test.crop_growth")
+		));
+		$this->tick();
+		$tip = $world->getBlockAt(1, self::Y + 1, 1);
+		self::assertInstanceOf(Bamboo::class, $tip);
+		self::assertSame(Bamboo::LARGE_LEAVES, $tip->getLeafSize());
+	}
+
+	public function testBambooSkipsTheReadyStageAtTheBuildLimit() : void{
+		$y = $this->world->getMaxY() - 1;
+		foreach([VanillaBlocks::BAMBOO(), VanillaBlocks::BAMBOO_SAPLING()] as $bamboo){
+			$this->world->setBlockAt(1, $y, 1, $bamboo, false);
+			$this->tick(y: $y);
+			self::assertSame($bamboo->getStateId(), $this->world->getBlockStateIdAt(1, $y, 1));
+		}
+	}
+
+	public function testIncompletePitcherCropsCannotReplaceTheirMissingHalf() : void{
+		$world = $this->world;
+		$world->setCropGrowthMultiplier(100.0);
+		$world->setBlockAt(1, self::Y - 1, 1, VanillaBlocks::FARMLAND(), false);
+		$this->plant(VanillaBlocks::DOUBLE_PITCHER_CROP()->setTop(false));
+		$this->tick();
+		self::assertSame(BlockTypeIds::AIR, $world->getBlockAt(1, self::Y + 1, 1)->getTypeId());
+		self::assertSame(0, $this->age());
+
+		$this->plant(VanillaBlocks::STONE());
+		$world->setBlockAt(1, self::Y + 1, 1, VanillaBlocks::DOUBLE_PITCHER_CROP()->setTop(true), false);
+		$top = $world->getBlockAt(1, self::Y + 1, 1);
+		$item = VanillaItems::BONE_MEAL();
+		self::assertFalse($top->onInteract($item, Facing::UP, Vector3::zero()));
+		self::assertSame(1, $item->getCount());
+		self::assertSame(BlockTypeIds::STONE, $world->getBlockAt(1, self::Y, 1)->getTypeId());
+	}
+
 	public function testSugarcaneCapsHeightAndHonorsBlockCancellation() : void{
 		$world = $this->world;
 		$world->setCropGrowthMultiplier(1000.0);
@@ -261,15 +363,19 @@ final class CropGrowthTest extends TestCase{
 		$list->unregister($listener);
 
 		$this->tick();
+		$world->setCropGrowthMultiplier(5.0);
 		$world->setBlockAt(1, self::Y + 4, 1, VanillaBlocks::STONE(), false);
 		$world->getChunk(0, 0)?->setLightPopulated(false);
 		$this->tick(y: self::Y + 1);
 		self::assertSame(BlockTypeIds::AIR, $world->getBlockAt(1, self::Y + 2, 1)->getTypeId());
 		$world->getChunk(0, 0)?->setLightPopulated(true);
 		$this->tick(y: self::Y + 1);
-		self::assertInstanceOf(Bamboo::class, $world->getBlockAt(1, self::Y + 3, 1));
+		$tip = $world->getBlockAt(1, self::Y + 3, 1);
+		self::assertInstanceOf(Bamboo::class, $tip);
+		self::assertFalse($tip->isReady());
 		self::assertSame(BlockTypeIds::STONE, $world->getBlockAt(1, self::Y + 4, 1)->getTypeId());
 		$world->setBlockAt(1, self::Y + 4, 1, VanillaBlocks::AIR(), false);
+		$world->setCropGrowthMultiplier(PHP_FLOAT_MAX);
 		$this->tick(y: self::Y + 3);
 		$height = 0;
 		while($world->getBlockAt(1, self::Y + $height, 1) instanceof Bamboo){

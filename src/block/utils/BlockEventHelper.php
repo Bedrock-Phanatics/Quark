@@ -29,7 +29,9 @@ use quark\event\block\BlockFormEvent;
 use quark\event\block\BlockGrowEvent;
 use quark\event\block\BlockMeltEvent;
 use quark\event\block\BlockSpreadEvent;
+use quark\event\block\StructureGrowEvent;
 use quark\player\Player;
+use quark\world\BlockTransaction;
 
 /**
  * Helper class to call block changing events and apply the results to the world.
@@ -38,19 +40,66 @@ use quark\player\Player;
  */
 final class BlockEventHelper{
 
-	public static function grow(Block $oldState, Block $newState, ?Player $causingPlayer) : bool{
-		if(BlockGrowEvent::hasHandlers()){
-			$ev = new BlockGrowEvent($oldState, $newState, $causingPlayer);
-			$ev->call();
-			if($ev->isCancelled()){
-				return false;
-			}
-			$newState = $ev->getNewState();
+	/** @param ?Block $source The growing block when growth targets a different position in the same world. */
+	public static function grow(Block $oldState, Block $newState, ?Player $causingPlayer, ?Block $source = null) : bool{
+		$position = $oldState->getPosition();
+		$world = $position->getWorld();
+		if(!BlockGrowEvent::hasHandlers()){
+			$world->setBlock($position, $newState);
+			return true;
 		}
 
-		$position = $oldState->getPosition();
-		$position->getWorld()->setBlock($position, $newState);
+		$x = $position->getFloorX();
+		$y = $position->getFloorY();
+		$z = $position->getFloorZ();
+		$previous = $world->getBlockStateIdAt($x, $y, $z);
+		$sourcePosition = $source?->getPosition();
+		$sourceId = null;
+		if($sourcePosition !== null){
+			$sx = $sourcePosition->getFloorX();
+			$sy = $sourcePosition->getFloorY();
+			$sz = $sourcePosition->getFloorZ();
+			$sourceId = $world->getBlockStateIdAt($sx, $sy, $sz);
+		}
+
+		$ev = new BlockGrowEvent(clone $oldState, $newState, $causingPlayer);
+		$ev->call();
+		if($ev->isCancelled() || !$world->isLoaded() || $previous === null || $world->getBlockStateIdAt($x, $y, $z) !== $previous ||
+			(isset($sx, $sy, $sz) && ($sourceId === null || $world->getBlockStateIdAt($sx, $sy, $sz) !== $sourceId))){
+			return false;
+		}
+		$world->setBlockAt($x, $y, $z, $ev->getNewState());
 		return true;
+	}
+
+	/** @internal */
+	public static function growStructure(Block $source, BlockTransaction $transaction, ?Player $causingPlayer) : bool{
+		if(!StructureGrowEvent::hasHandlers()){
+			return $transaction->apply();
+		}
+
+		$position = $source->getPosition();
+		$world = $position->getWorld();
+		$x = $position->getFloorX();
+		$y = $position->getFloorY();
+		$z = $position->getFloorZ();
+		$previous = $world->getBlockStateIdAt($x, $y, $z);
+		$targets = [];
+		foreach($transaction->getBlocks() as [$targetX, $targetY, $targetZ, $_]){
+			$targets[] = [$targetX, $targetY, $targetZ, $world->getBlockStateIdAt($targetX, $targetY, $targetZ)];
+		}
+
+		$event = new StructureGrowEvent(clone $source, $transaction, $causingPlayer);
+		$event->call();
+		if($event->isCancelled() || !$world->isLoaded() || $previous === null || $world->getBlockStateIdAt($x, $y, $z) !== $previous){
+			return false;
+		}
+		foreach($targets as [$targetX, $targetY, $targetZ, $state]){
+			if($state === null || $world->getBlockStateIdAt($targetX, $targetY, $targetZ) !== $state){
+				return false;
+			}
+		}
+		return $transaction->apply();
 	}
 
 	public static function spread(Block $oldState, Block $newState, Block $source) : bool{

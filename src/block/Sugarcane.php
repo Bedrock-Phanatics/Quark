@@ -60,13 +60,14 @@ class Sugarcane extends Flowable implements Ageable{
 		$y = $pos->getFloorY();
 		$z = $pos->getFloorZ();
 		$source = $world->getBlockStateIdAt($x, $y, $z);
+		$base = $pos === $this->position ? $this : $world->getBlockAt($x, $y, $z);
 		for($targetY = $y + 1; $targetY <= $y + 2; ++$targetY){
 			if(!$world->isInWorld($x, $targetY, $z)){
 				break;
 			}
 			$b = $world->getBlockAt($x, $targetY, $z);
 			if($b->getTypeId() === BlockTypeIds::AIR){
-				if(BlockEventHelper::grow($b, VanillaBlocks::SUGARCANE(), $player)){
+				if(BlockEventHelper::grow($b, VanillaBlocks::SUGARCANE(), $player, $base)){
 					$grew = true;
 				}else{
 					break;

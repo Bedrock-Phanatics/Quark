@@ -111,22 +111,26 @@ class CaveVines extends Flowable implements Ageable{
 	}
 
 	public function onRandomTick() : void{
-		$head = !$this->getSide(Facing::DOWN)->hasSameTypeId($this);
-		if($head !== $this->head){
-			$this->position->getWorld()->setBlock($this->position, $this->setHead($head));
+		$world = $this->position->getWorld();
+		$down = $this->getSide(Facing::DOWN);
+		$head = !$down->hasSameTypeId($this);
+		$headChanged = $head !== $this->head;
+		if($headChanged){
+			$world->setBlock($this->position, $this->setHead($head));
 		}
 
-		if($this->age < self::MAX_AGE && CropGrowthHelper::rollGrowth($this->position->getWorld()->getBlockGrowthMultiplier($this->getTypeId()), 10)){
-			$growthPos = $this->position->getSide(Facing::DOWN);
-			$world = $growthPos->getWorld();
-			if($world->isInWorld($growthPos->getFloorX(), $growthPos->getFloorY(), $growthPos->getFloorZ())){
-				$block = $world->getBlock($growthPos);
-				if($block->getTypeId() === BlockTypeIds::AIR){
-					$newState = VanillaBlocks::CAVE_VINES()
-						->setAge($this->age + 1)
-						->setBerries(mt_rand(1, 9) === 1);
-					BlockEventHelper::grow($block, $newState, null);
+		if($this->age < self::MAX_AGE && CropGrowthHelper::rollGrowth($world->getBlockGrowthMultiplier($this->getTypeId()), 10)){
+			if($headChanged){
+				if($world->getBlockStateIdAt($this->position->getFloorX(), $this->position->getFloorY(), $this->position->getFloorZ()) !== $this->getStateId()){
+					return;
 				}
+				$down = $this->getSide(Facing::DOWN);
+			}
+			if($down->getTypeId() === BlockTypeIds::AIR && $down->position->getFloorY() >= $world->getMinY()){
+				$newState = VanillaBlocks::CAVE_VINES()
+					->setAge($this->age + 1)
+					->setBerries(mt_rand(1, 9) === 1);
+				BlockEventHelper::grow($down, $newState, null, $this);
 			}
 		}
 	}

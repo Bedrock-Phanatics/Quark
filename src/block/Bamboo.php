@@ -24,11 +24,11 @@ declare(strict_types=1);
 namespace quark\block;
 
 use quark\block\utils\RandomOffsetGenerator;
+use quark\block\utils\BlockEventHelper;
 use quark\block\utils\CropGrowthHelper;
 use quark\block\utils\StaticSupportTrait;
 use quark\block\utils\SupportType;
 use quark\data\runtime\RuntimeDataDescriber;
-use quark\event\block\StructureGrowEvent;
 use quark\item\Bamboo as ItemBamboo;
 use quark\item\Fertilizer;
 use quark\item\Item;
@@ -159,7 +159,7 @@ class Bamboo extends Transparent{
 	public function onInteract(Item $item, int $face, Vector3 $clickVector, ?Player $player = null, array &$returnedItems = []) : bool{
 		if($item instanceof Fertilizer){
 			$top = $this->seekToTop();
-			if($top->grow(self::getMaxHeight($top->position->getFloorX(), $top->position->getFloorZ()), mt_rand(1, 2), $player)){
+			if($top->grow(null, mt_rand(1, 2), $player)){
 				$item->pop();
 				return true;
 			}
@@ -172,7 +172,7 @@ class Bamboo extends Transparent{
 		return false;
 	}
 
-	private function grow(int $maxHeight, int $growAmount, ?Player $player, bool $natural = false, bool $readyTip = false) : bool{
+	private function grow(?int $maxHeight, int $growAmount, ?Player $player, bool $natural = false, bool $readyTip = false) : bool{
 		$world = $this->position->getWorld();
 		$x = $this->position->getFloorX();
 		$y = $this->position->getFloorY();
@@ -180,6 +180,7 @@ class Bamboo extends Transparent{
 		if(!$world->isInWorld($x, $y + 1, $z) || !$world->getBlockAt($x, $y + 1, $z)->canBeReplaced()){
 			return false;
 		}
+		$maxHeight ??= self::getMaxHeight($x, $z);
 
 		$height = 1;
 		while($world->getBlockAt($x, $y - $height, $z)->hasSameTypeId($this)){
@@ -194,10 +195,13 @@ class Bamboo extends Transparent{
 				($natural && $world->getFullLightAt($x, $y + $i - 1, $z) < 9) ||
 				!$world->getBlockAt($x, $y + $i, $z)->canBeReplaced()){
 				$growAmount = $i - 1;
+				$readyTip = false;
 				break;
 			}
 		}
 		$newHeight = $height + $growAmount;
+		$readyTip = $readyTip && $newHeight < $maxHeight && $y + $growAmount + 1 < $world->getMaxY() &&
+			$world->getBlockAt($x, $y + $growAmount + 1, $z)->canBeReplaced();
 
 		$stemBlock = (clone $this)->setReady(false)->setLeafSize(self::NO_LEAVES);
 		if($newHeight >= 4 && !$stemBlock->thick){ //don't change it to false if height is less, because it might have been chopped
@@ -228,19 +232,13 @@ class Bamboo extends Transparent{
 
 		$tx = new BlockTransaction($world);
 		foreach($newBlocks as $idx => $newBlock){
-			if($idx === 0 && $readyTip && $newHeight < $maxHeight){
+			if($idx === 0 && $readyTip){
 				$newBlock = (clone $newBlock)->setReady(true);
 			}
 			$tx->addBlockAt($x, $y + $growAmount - $idx, $z, $newBlock);
 		}
 
-		$ev = new StructureGrowEvent($this, $tx, $player);
-		$ev->call();
-		if($ev->isCancelled()){
-			return false;
-		}
-
-		return $tx->apply();
+		return BlockEventHelper::growStructure($this, $tx, $player);
 	}
 
 	public function ticksRandomly() : bool{
@@ -251,7 +249,7 @@ class Bamboo extends Transparent{
 		$world = $this->position->getWorld();
 		//Each new segment takes two growth steps, including the ready state.
 		$steps = CropGrowthHelper::getGrowthSteps($world->getBlockGrowthMultiplier($this->getTypeId()), 1, 2 * self::MAX_NATURAL_HEIGHT);
-		if($steps === 0){
+		if($steps === 0 || $this->position->getFloorY() + 1 >= $world->getMaxY()){
 			return;
 		}
 		$wasReady = $this->ready;
@@ -259,16 +257,15 @@ class Bamboo extends Transparent{
 		$segments = intdiv($steps, 2);
 		if($segments > 0){
 			$stateId = $this->getStateId();
-			$this->ready = false;
 			if($world->getFullLight($this->position) < 9 || !$this->grow(
-				self::getMaxHeight($this->position->getFloorX(), $this->position->getFloorZ()),
+				null,
 				$segments,
 				null,
 				natural: true,
 				readyTip: ($steps % 2) !== 0
 			)){
 				if($wasReady && $world->getBlockStateIdAt($this->position->getFloorX(), $this->position->getFloorY(), $this->position->getFloorZ()) === $stateId){
-					$world->setBlock($this->position, $this);
+					$world->setBlock($this->position, $this->setReady(false));
 				}
 			}
 		}elseif($this->getSide(Facing::UP)->canBeReplaced()){

@@ -25,10 +25,10 @@ namespace quark\block;
 
 use quark\block\utils\Ageable;
 use quark\block\utils\AgeableTrait;
+use quark\block\utils\BlockEventHelper;
 use quark\block\utils\CropGrowthHelper;
 use quark\block\utils\StaticSupportTrait;
 use quark\entity\projectile\Projectile;
-use quark\event\block\StructureGrowEvent;
 use quark\math\Axis;
 use quark\math\AxisAlignedBB;
 use quark\math\Facing;
@@ -195,9 +195,7 @@ final class ChorusFlower extends Flowable implements Ageable{
 
 		if($tx !== null){
 			$tx->addBlock($this->position, VanillaBlocks::CHORUS_PLANT());
-			$ev = new StructureGrowEvent($this, $tx, null);
-			$ev->call();
-			if(!$ev->isCancelled() && $tx->apply()){
+			if(BlockEventHelper::growStructure($this, $tx, null)){
 				$world->addSound($this->position->add(0.5, 0.5, 0.5), new ChorusFlowerGrowSound());
 			}
 		}else{

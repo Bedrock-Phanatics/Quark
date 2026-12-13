@@ -25,12 +25,12 @@ namespace quark\block;
 
 use quark\block\utils\Ageable;
 use quark\block\utils\AgeableTrait;
+use quark\block\utils\BlockEventHelper;
 use quark\block\utils\CropGrowthHelper;
 use quark\block\utils\FortuneDropHelper;
 use quark\block\utils\StaticSupportTrait;
 use quark\block\utils\SupportType;
 use quark\entity\Entity;
-use quark\event\block\StructureGrowEvent;
 use quark\item\Fertilizer;
 use quark\item\Item;
 use quark\math\Facing;
@@ -88,7 +88,7 @@ class NetherVines extends Flowable implements Ageable{
 
 	public function onInteract(Item $item, int $face, Vector3 $clickVector, ?Player $player = null, array &$returnedItems = []) : bool{
 		if($item instanceof Fertilizer){
-			if($this->grow($player, mt_rand(1, 5))){
+			if($this->seekToTip()->grow($player, mt_rand(1, 5))){
 				$item->pop();
 			}
 			return true;
@@ -102,42 +102,24 @@ class NetherVines extends Flowable implements Ageable{
 
 	public function onRandomTick() : void{
 		if($this->age < self::MAX_AGE && CropGrowthHelper::rollGrowth($this->position->getWorld()->getBlockGrowthMultiplier($this->getTypeId()), 10)){
-			if($this->getSide($this->growthFace)->canBeReplaced()){
-				$this->grow(null);
-			}
+			$this->grow(null);
 		}
 	}
 
 	private function grow(?Player $player, int $growthAmount = 1) : bool{
-		$top = $this->seekToTip();
-		$age = $top->age;
-		$pos = $top->position;
+		$age = $this->age;
+		$pos = $this->position;
 		$world = $pos->getWorld();
-		$changedBlocks = 0;
-
-		$tx = new BlockTransaction($world);
-
+		$tx = null;
 		for($i = 1; $i <= $growthAmount; $i++){
 			$growthPos = $pos->getSide($this->growthFace, $i);
 			if(!$world->isInWorld($growthPos->getFloorX(), $growthPos->getFloorY(), $growthPos->getFloorZ()) || !$world->getBlock($growthPos)->canBeReplaced()){
 				break;
 			}
-			$tx->addBlock($growthPos, (clone $top)->setAge(min(++$age, self::MAX_AGE)));
-			$changedBlocks++;
+			$tx ??= new BlockTransaction($world);
+			$tx->addBlock($growthPos, (clone $this)->setAge(min(++$age, self::MAX_AGE)));
 		}
-
-		if($changedBlocks > 0){
-			$ev = new StructureGrowEvent($top, $tx, $player);
-			$ev->call();
-
-			if($ev->isCancelled()){
-				return false;
-			}
-
-			return $tx->apply();
-		}
-
-		return false;
+		return $tx !== null && BlockEventHelper::growStructure($this, $tx, $player);
 	}
 
 	public function hasEntityCollision() : bool{

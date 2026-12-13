@@ -91,9 +91,15 @@ final class TorchflowerCrop extends Flowable{
 			$next = (clone $this)->setReady(true);
 			$expected = $next->getStateId();
 			$pos = $this->position;
-			if(BlockEventHelper::grow($this, $next, null) &&
-				$pos->getWorld()->getBlockStateIdAt($pos->getFloorX(), $pos->getFloorY(), $pos->getFloorZ()) === $expected){
-				BlockEventHelper::grow($next, VanillaBlocks::TORCHFLOWER(), null);
+			$x = $pos->getFloorX();
+			$y = $pos->getFloorY();
+			$z = $pos->getFloorZ();
+			$world = $pos->getWorld();
+			if(BlockEventHelper::grow($this, $next, null)){
+				$grown = $world->getBlockAt($x, $y, $z, cached: false, addToCache: false);
+				if($grown->getStateId() === $expected){
+					BlockEventHelper::grow($grown, VanillaBlocks::TORCHFLOWER(), null);
+				}
 			}
 		}
 	}

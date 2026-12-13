@@ -95,12 +95,19 @@ class Cactus extends Transparent implements Ageable{
 			return;
 		}
 
+		$nextAge = $this->age + $steps;
+		$canTryFlower = $this->age <= 9 && $nextAge > 9;
+		if(!$canTryFlower && $nextAge <= self::MAX_AGE){
+			$world->setBlock($this->position, $this->setAge($nextAge), update: false);
+			return;
+		}
+
 		$height = 1;
 		while($height < self::MAX_HEIGHT && $this->getSide(Facing::DOWN, $height)->hasSameTypeId($this)){
 			$height++;
 		}
 
-		if($this->age <= 9 && $this->age + $steps > 9){
+		if($canTryFlower){
 			$canGrowFlower = true;
 			foreach(Facing::HORIZONTAL as $side){
 				if($up->getSide($side)->isSolid()){
@@ -113,7 +120,7 @@ class Cactus extends Transparent implements Ageable{
 				$chance = $height >= self::MAX_HEIGHT ? 25 : 10;
 				if(mt_rand(1, 100) <= $chance){
 					$source = $this->getStateId();
-					$grew = BlockEventHelper::grow($up, VanillaBlocks::CACTUS_FLOWER(), null);
+					$grew = BlockEventHelper::grow($up, VanillaBlocks::CACTUS_FLOWER(), null, $this);
 					if($world->getBlockStateIdAt($this->position->getFloorX(), $this->position->getFloorY(), $this->position->getFloorZ()) !== $source){
 						return;
 					}
@@ -130,10 +137,10 @@ class Cactus extends Transparent implements Ageable{
 			}
 		}
 
-		if($this->age + $steps > self::MAX_AGE){
+		if($nextAge > self::MAX_AGE){
 			$source = $this->getStateId();
 			if($height < self::MAX_HEIGHT){
-				BlockEventHelper::grow($up, VanillaBlocks::CACTUS(), null);
+				BlockEventHelper::grow($up, VanillaBlocks::CACTUS(), null, $this);
 				if($world->getBlockStateIdAt($this->position->getFloorX(), $this->position->getFloorY(), $this->position->getFloorZ()) !== $source){
 					return;
 				}
@@ -143,7 +150,7 @@ class Cactus extends Transparent implements Ageable{
 			}
 			$this->age = 0;
 		}else{
-			$this->age += $steps;
+			$this->age = $nextAge;
 		}
 		$world->setBlock($this->position, $this, update: false);
 	}

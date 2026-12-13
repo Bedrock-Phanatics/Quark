@@ -43,7 +43,7 @@ The setters apply to subsequent random samples in the loaded world. Invalid valu
 
 Age progression rounds the scaled expected progress to a whole number with one random draw when needed. An action that can happen once in a sample uses the chance of at least one success across the scaled number of attempts. Very high multipliers saturate at the crop's remaining stages or the space available. New growth can only start where the existing random-tick scheduler samples a block.
 
-With `BlockGrowEvent` listeners, batched age changes still offer each stage to listeners in order. Cancellation or an edited stage ends the batch. Structure growth uses the existing cancellable `StructureGrowEvent` transaction. Fertilizer, farmland hydration and other random-tick mechanics keep their own cadence.
+With `BlockGrowEvent` listeners, batched age changes still offer each stage to listeners in order. Cancellation or an edited stage ends the batch. Structure growth uses the existing cancellable `StructureGrowEvent` transaction, which listeners can edit. If a listener changes the source or a planned destination directly in the world during either event, the pending growth stops. Fertilizer, farmland hydration and other random-tick mechanics keep their own cadence.
 
 ## Benchmark
 
@@ -54,23 +54,23 @@ php -d opcache.enable_cli=1 tests/benchmarks/crop-growth.php crop 5 23361
 php -d opcache.enable_cli=1 tests/benchmarks/crop-growth.php random 5 23361
 ```
 
-By default, the benchmark ticks an in-memory farm with 50,400 wheat crops across 225 chunks. Pass a chunk radius as the fourth argument to change the farm size. The benchmark reports CPU time, peak PHP memory, mean and p95 milliseconds per tick, growth throughput in age steps, and mature crops after 600 ticks. Both modes run the world random-tick scheduler, neighbour updates and queued light updates. Player networking, storage and the rest of the server tick are outside the benchmark.
+By default, the benchmark ticks an in-memory farm with 50,400 wheat crops across 225 chunks. Pass a chunk radius as the fourth argument to change the farm size. The benchmark reports CPU time, peak PHP memory, mean and p95 milliseconds per tick, growth throughput in age steps, and mature crops after 600 ticks. Both modes run neighbour updates, the random-tick scheduler, and the light and changed-block flushes in world tick order. Player networking, storage and the rest of the server tick are outside the benchmark.
 
 Measured with PHP 8.4.27 ZTS and CLI OPcache on WSL2 with an AMD Ryzen 5 5500. The 5× and 20× rows report the median of three runs with seeds 23361–23363. The baseline uses seed 23361.
 
 | Mode | CPU seconds | Peak PHP MiB | Mean MSPT | p95 MSPT | Age steps/tick | Mature crops |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1× baseline | 4.62 | 44 | 7.70 | 20.32 | 6.02 | 0 |
-| 5× crop multiplier | 8.42 | 70 | 14.03 | 39.41 | 29.35 | 0 |
-| 5× global random ticks | 9.48 | 72 | 15.80 | 34.20 | 29.49 | 0 |
-| 20× crop multiplier | 6.89 | 72 | 11.49 | 29.86 | 114.89 | 1,715 |
-| 20× global random ticks | 17.48 | 78 | 29.14 | 60.56 | 117.83 | 33 |
+| 1× baseline | 4.39 | 42 | 7.31 | 19.68 | 6.02 | 0 |
+| 5× crop multiplier | 4.76 | 68 | 7.93 | 22.24 | 29.35 | 0 |
+| 5× global random ticks | 5.86 | 68 | 9.78 | 24.20 | 29.49 | 0 |
+| 20× crop multiplier | 4.57 | 68 | 7.62 | 19.72 | 114.89 | 1,715 |
+| 20× global random ticks | 9.59 | 72 | 15.98 | 27.52 | 117.83 | 33 |
 
-Crop multipliers used 11% less CPU at 5× and 61% less at 20×, with age throughput within 3% of the corresponding global-tick run. At 5×, p95 tick time was higher for crop multipliers in this run. At 20×, batching concentrated age gains on sampled plants, so more of them matured within 600 ticks.
+Crop multipliers used 19% less CPU at 5× and 52% less at 20×, with age throughput within 3% of the corresponding global-tick run. At 20×, batching concentrated age gains on sampled plants, so more of them matured within 600 ticks.
 
 A second 20× comparison used 118,496 wheat crops across 529 chunks with seed 23361 and radius 11.
 
 | Mode | CPU seconds | Peak PHP MiB | Mean MSPT | p95 MSPT | Age steps/tick | Mature crops |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 20× crop multiplier | 8.91 | 124 | 14.76 | 30.72 | 270.92 | 4,011 |
-| 20× global random ticks | 23.01 | 132 | 38.48 | 64.09 | 277.03 | 100 |
+| 20× crop multiplier | 8.08 | 114 | 13.48 | 30.71 | 270.92 | 4,011 |
+| 20× global random ticks | 21.71 | 118 | 36.20 | 54.95 | 277.03 | 100 |

@@ -25,9 +25,9 @@ namespace quark\block;
 
 use quark\block\utils\Ageable;
 use quark\block\utils\AgeableTrait;
+use quark\block\utils\BlockEventHelper;
 use quark\block\utils\CropGrowthHelper;
 use quark\data\runtime\RuntimeDataDescriber;
-use quark\event\block\StructureGrowEvent;
 use quark\item\Fertilizer;
 use quark\item\Item;
 use quark\item\VanillaItems;
@@ -70,11 +70,12 @@ final class DoublePitcherCrop extends DoublePlant implements Ageable{
 			return false;
 		}
 
-		$bottom = $this->top ? $this->getSide(Facing::DOWN) : $this;
-		$top = $this->top ? $this : $this->getSide(Facing::UP);
-		if($top->getTypeId() !== BlockTypeIds::AIR && !$top->hasSameTypeId($this)){
+		$other = $this->getSide($this->top ? Facing::DOWN : Facing::UP);
+		if(!$other instanceof self || !$other->hasSameTypeId($this) || $other->top === $this->top){
 			return false;
 		}
+		$bottom = $this->top ? $other : $this;
+		$top = $this->top ? $this : $other;
 
 		$newState = (clone $this)->setAge($this->age + 1);
 
@@ -82,10 +83,7 @@ final class DoublePitcherCrop extends DoublePlant implements Ageable{
 		$tx->addBlock($bottom->position, (clone $newState)->setTop(false));
 		$tx->addBlock($top->position, (clone $newState)->setTop(true));
 
-		$ev = new StructureGrowEvent($bottom, $tx, $player);
-		$ev->call();
-
-		return !$ev->isCancelled() && $tx->apply();
+		return BlockEventHelper::growStructure($bottom, $tx, $player);
 
 	}
 

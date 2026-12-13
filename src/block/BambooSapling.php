@@ -23,10 +23,10 @@ declare(strict_types=1);
 
 namespace quark\block;
 
+use quark\block\utils\BlockEventHelper;
 use quark\block\utils\CropGrowthHelper;
 use quark\block\utils\StaticSupportTrait;
 use quark\data\runtime\RuntimeDataDescriber;
-use quark\event\block\StructureGrowEvent;
 use quark\item\Bamboo as ItemBamboo;
 use quark\item\Fertilizer;
 use quark\item\Item;
@@ -74,22 +74,17 @@ final class BambooSapling extends Flowable{
 
 	private function grow(?Player $player) : bool{
 		$world = $this->position->getWorld();
-		if(!$world->getBlock($this->position->up())->canBeReplaced()){
+		$up = $this->position->up();
+		if($up->getFloorY() >= $world->getMaxY() || !$world->getBlock($up)->canBeReplaced()){
 			return false;
 		}
 
 		$tx = new BlockTransaction($world);
 		$bamboo = VanillaBlocks::BAMBOO();
 		$tx->addBlock($this->position, $bamboo)
-			->addBlock($this->position->up(), (clone $bamboo)->setLeafSize(Bamboo::SMALL_LEAVES));
+			->addBlock($up, (clone $bamboo)->setLeafSize(Bamboo::SMALL_LEAVES));
 
-		$ev = new StructureGrowEvent($this, $tx, $player);
-		$ev->call();
-		if($ev->isCancelled()){
-			return false;
-		}
-
-		return $tx->apply();
+		return BlockEventHelper::growStructure($this, $tx, $player);
 	}
 
 	public function ticksRandomly() : bool{
@@ -99,16 +94,15 @@ final class BambooSapling extends Flowable{
 	public function onRandomTick() : void{
 		$world = $this->position->getWorld();
 		$steps = CropGrowthHelper::getGrowthSteps($world->getBlockGrowthMultiplier($this->getTypeId()), 1, 2);
-		if($steps === 0){
+		if($steps === 0 || $this->position->getFloorY() + 1 >= $world->getMaxY()){
 			return;
 		}
 		$wasReady = $this->ready;
 		if($wasReady || $steps === 2){
 			$stateId = $this->getStateId();
-			$this->ready = false;
 			if($world->getFullLight($this->position) < 9 || !$this->grow(null)){
 				if($wasReady && $world->getBlockStateIdAt($this->position->getFloorX(), $this->position->getFloorY(), $this->position->getFloorZ()) === $stateId){
-					$world->setBlock($this->position, $this);
+					$world->setBlock($this->position, $this->setReady(false));
 				}
 			}
 		}elseif($world->getBlock($this->position->up())->canBeReplaced()){

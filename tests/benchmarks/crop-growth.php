@@ -67,9 +67,12 @@ for($cx = -$radius - 1; $cx <= $radius + 1; ++$cx){
 
 $advance = Closure::bind(fn() : int => ++$this->tickCounter, $world->getServer(), Server::class);
 $tick = Closure::bind(function() : void{
-	$this->tickChunks();
 	$this->runNeighbourBlockUpdates();
+	$this->tickChunks();
 	$this->executeQueuedLightUpdates();
+	if($this->changedBlocks !== []){
+		$this->sendChangedBlocks();
+	}
 }, $world, World::class);
 $cpuTime = static function() : float{
 	$usage = getrusage();

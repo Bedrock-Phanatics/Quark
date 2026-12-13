@@ -28,7 +28,6 @@ use quark\block\utils\AgeableTrait;
 use quark\block\utils\BlockEventHelper;
 use quark\block\utils\CropGrowthHelper;
 use quark\block\utils\StaticSupportTrait;
-use quark\event\block\StructureGrowEvent;
 use quark\item\Fertilizer;
 use quark\item\Item;
 use quark\item\VanillaItems;
@@ -76,10 +75,7 @@ final class PitcherCrop extends Flowable implements Ageable{
 			$tx->addBlock($this->position, VanillaBlocks::DOUBLE_PITCHER_CROP()->setTop(false));
 			$tx->addBlock($this->position->up(), VanillaBlocks::DOUBLE_PITCHER_CROP()->setTop(true));
 
-			$ev = new StructureGrowEvent($this, $tx, $player);
-			$ev->call();
-
-			return !$ev->isCancelled() && $tx->apply();
+			return BlockEventHelper::growStructure($this, $tx, $player);
 		}
 
 		return BlockEventHelper::grow($this, (clone $this)->setAge($this->age + 1), $player);

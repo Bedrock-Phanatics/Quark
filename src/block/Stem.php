@@ -77,7 +77,8 @@ abstract class Stem extends Crops{
 
 		$world = $this->position->getWorld();
 		$multiplier = $world->getBlockGrowthMultiplier($this->getTypeId());
-		if($multiplier <= 1.0 && !CropGrowthHelper::canGrow($this)){
+		$boosted = $multiplier > 1.0;
+		if(!$boosted && !CropGrowthHelper::canGrow($this)){
 			return;
 		}
 		$fruit = $this->getPlant();
@@ -87,30 +88,27 @@ abstract class Stem extends Crops{
 			if($side->hasSameTypeId($fruit)){
 				return;
 			}
-			$sides[$facing] = $side;
+			if($boosted && $side->getTypeId() === BlockTypeIds::AIR && $side->getSide(Facing::DOWN)->hasTypeTag(BlockTypeTags::DIRT)){
+				$sides[$facing] = $side;
+			}
 		}
 
-		if($multiplier <= 1.0){
+		if(!$boosted){
 			$facing = Facing::HORIZONTAL[array_rand(Facing::HORIZONTAL)];
-			$side = $sides[$facing];
+			$side = $this->getSide($facing);
 			if($side->getTypeId() !== BlockTypeIds::AIR || !$side->getSide(Facing::DOWN)->hasTypeTag(BlockTypeTags::DIRT)){
 				return;
 			}
 		}else{
-			foreach($sides as $facing => $side){
-				if($side->getTypeId() !== BlockTypeIds::AIR || !$side->getSide(Facing::DOWN)->hasTypeTag(BlockTypeTags::DIRT)){
-					unset($sides[$facing]);
-				}
-			}
-			if($sides === [] || !CropGrowthHelper::rollGrowth($multiplier, 4 * CropGrowthHelper::farmlandGrowthOdds($this), count($sides)) ||
-				!CropGrowthHelper::hasEnoughLight($this)){
+			if($sides === [] || !CropGrowthHelper::hasEnoughLight($this) ||
+				!CropGrowthHelper::rollGrowth($multiplier, 4 * CropGrowthHelper::farmlandGrowthOdds($this), count($sides))){
 				return;
 			}
 			$facing = count($sides) === 1 ? array_key_first($sides) : array_rand($sides);
 			$side = $sides[$facing];
 		}
 		$stateId = $this->getStateId();
-		if(BlockEventHelper::grow($side, $fruit, null) &&
+		if(BlockEventHelper::grow($side, $fruit, null, $this) &&
 			$world->getBlockStateIdAt($this->position->getFloorX(), $this->position->getFloorY(), $this->position->getFloorZ()) === $stateId &&
 			$world->getBlock($side->position)->hasSameTypeId($fruit)){
 			$world->setBlock($this->position, $this->setFacing($facing));

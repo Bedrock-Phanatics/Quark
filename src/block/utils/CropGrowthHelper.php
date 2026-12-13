@@ -206,11 +206,13 @@ final class CropGrowthHelper{
 		for($i = 0; $i < $steps; ++$i){
 			$next = (clone $block)->setAge(++$age);
 			$expected = $next->getStateId();
-			if(!BlockEventHelper::grow($block, $next, null) ||
-				($i + 1 < $steps && $world->getBlockStateIdAt($x, $y, $z) !== $expected)){
+			if(!BlockEventHelper::grow($block, $next, null) || $i + 1 === $steps){
 				return;
 			}
-			$block = $next;
+			$block = $world->getBlockAt($x, $y, $z, cached: false, addToCache: false);
+			if(!$block instanceof Ageable || $block->getStateId() !== $expected){
+				return;
+			}
 		}
 	}
 }
