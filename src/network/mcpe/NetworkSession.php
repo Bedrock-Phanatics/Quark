@@ -92,6 +92,7 @@ use quark\network\mcpe\command\CommandMetadataAdapter;
 use quark\network\mcpe\command\SoftEnumUpdates;
 use quark\network\mcpe\compression\Compressor;
 use quark\network\mcpe\compression\DecompressionException;
+use quark\network\mcpe\compression\NativeCompressor;
 use quark\network\mcpe\convert\TypeConverter;
 use quark\network\mcpe\encryption\DecryptionException;
 use quark\network\mcpe\encryption\EncryptionContext;
@@ -618,13 +619,15 @@ class NetworkSession{
 				throw new PacketHandlingException("No bytes in payload");
 			}
 
+			$offset = 0;
 			if($this->enableCompression){
 				$compressionTypeId = ord($payload[0]);
 				$compressionType = CompressionAlgorithm::tryFrom($compressionTypeId);
-				$compressed = substr($payload, 1);
 				if($compressionType === CompressionAlgorithm::NONE){
-					$decompressed = $compressed;
+					$decompressed = $payload;
+					$offset = 1;
 				}elseif($compressionType === $this->compressor->getNetworkType()){
+					$compressed = substr($payload, 1);
 					$work?->stage($workToken, PulseNetworkWork::DECOMPRESS);
 					$playerNetworkReceiveDecompressScope = PulseZones::$playerNetworkReceiveDecompress->start();
 					try{
@@ -643,10 +646,10 @@ class NetworkSession{
 			}else{
 				$decompressed = $payload;
 			}
-			if($network !== null && $window !== null){ $network->count($window, PulseNetwork::DECOMPRESSED_BYTES, strlen($decompressed)); }
+			if($network !== null && $window !== null){ $network->count($window, PulseNetwork::DECOMPRESSED_BYTES, strlen($decompressed) - $offset); }
 
 			$work?->stage($workToken, PulseNetworkWork::BATCH_DECODE);
-			$this->handleBatchBuffers(self::splitBatch($decompressed), $network, $window, self::INCOMING_PACKET_BATCH_HARD_LIMIT);
+			$this->handleBatchBuffers(self::splitBatch($decompressed, $offset), $network, $window, self::INCOMING_PACKET_BATCH_HARD_LIMIT);
 		}finally{
 			$work?->leave($workToken);
 			PulseZones::$playerNetworkReceive->stop($playerNetworkReceiveScope);
@@ -660,8 +663,11 @@ class NetworkSession{
 	 * @phpstan-return \Generator<int, string, void, void>
 	 * @throws DataDecodeException
 	 */
-	private static function splitBatch(string $batch) : \Generator{
+	private static function splitBatch(string $batch, int $offset) : \Generator{
 		$reader = new ByteBufferReader($batch);
+		if($offset !== 0){
+			$reader->setOffset($offset);
+		}
 		while($reader->getUnreadLength() > 0){
 			yield $reader->readByteArray(VarInt::readUnsignedInt($reader));
 		}
@@ -1150,7 +1156,15 @@ class NetworkSession{
 	 * @phpstan-param list<string> $packets
 	 */
 	public static function encodeBatch(array $packets) : string{
-		$out = new ByteBufferWriter();
+		return self::encodeRawBatch($packets, false);
+	}
+
+	/**
+	 * @internal
+	 * @param list<string> $packets
+	 */
+	public static function encodeRawBatch(array $packets, bool $includeHeader) : string{
+		$out = new ByteBufferWriter($includeHeader ? chr(CompressionAlgorithm::NONE->value) : "");
 		PacketBatch::encodeRaw($out, $packets);
 		return $out->getData();
 	}
@@ -1177,8 +1191,10 @@ class NetworkSession{
 				$this->sendBuffer = [];
 				$ackPromises = $this->sendBufferAckPromises;
 				$this->sendBufferAckPromises = [];
-				$batch = self::encodeBatch($packets);
-				if((count($packets) > 1024 || strlen($batch) >= 2 * 1024 * 1024) && $this->enableCompression && $this->compressor->getNetworkType() === CompressionAlgorithm::NONE){
+				$uncompressed = $this->enableCompression && $this->compressor->getNetworkType() === CompressionAlgorithm::NONE;
+				$framed = $uncompressed && $this->compressor instanceof NativeCompressor && !$this->sender instanceof NativeBatchPacketSender;
+				$batch = self::encodeRawBatch($packets, $framed);
+				if($uncompressed && (count($packets) > 1024 || strlen($batch) - (int) $framed >= 2 * 1024 * 1024)){
 					// Keep the receipt on the final frame so a partial write cannot complete the group.
 					unset($batch);
 					foreach(self::uncompressedFrames($packets) as [$frame, $last]){
@@ -1198,7 +1214,7 @@ class NetworkSession{
 					return;
 				}
 
-				if($this->enableCompression){
+				if($this->enableCompression && !$framed){
 					$batch = $this->server->prepareBatch($batch, $this->compressor, $syncMode, PulseZones::$playerNetworkSendCompressSessionBuffer);
 				}
 				//these packets were already potentially buffered for up to 50ms - make sure the transport layer doesn't
@@ -1220,14 +1236,14 @@ class NetworkSession{
 		foreach($packets as $packet){
 			$size = strlen($packet) + 5; // maximum varint length
 			if($group !== [] && (count($group) === 1024 || $bytes + $size > 2 * 1024 * 1024)){
-				yield [chr(CompressionAlgorithm::NONE->value) . self::encodeBatch($group), false];
+				yield [self::encodeRawBatch($group, true), false];
 				$group = [];
 				$bytes = 1;
 			}
 			$group[] = $packet;
 			$bytes += $size;
 		}
-		yield [chr(CompressionAlgorithm::NONE->value) . self::encodeBatch($group), true];
+		yield [self::encodeRawBatch($group, true), true];
 	}
 
 	/** Flushes latency sensitive packets in order, at most once per server tick. */
@@ -1289,6 +1305,10 @@ class NetworkSession{
 	 * @phpstan-param list<Deferred<null>>   $ackPromises
 	 */
 	private function queueCompressedNoGamePacketFlush(Promise|string $batch, bool $networkFlush = false, array $ackPromises = []) : void{
+		if(is_string($batch) && $this->compressedQueue->isEmpty()){
+			$this->sendEncoded($batch, $networkFlush, $ackPromises);
+			return;
+		}
 		$playerNetworkSendScope = PulseZones::$playerNetworkSend->start();
 		try{
 			$this->compressedQueue->enqueue([$batch, $ackPromises, $networkFlush]);

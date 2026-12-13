@@ -25,8 +25,10 @@ namespace quark\network\mcpe\cache;
 
 use pocketmine\network\mcpe\protocol\LevelChunkPacket;
 use pocketmine\network\mcpe\protocol\types\ChunkPosition;
+use pocketmine\network\mcpe\protocol\types\CompressionAlgorithm;
 use pocketmine\network\mcpe\protocol\types\DimensionIds;
 use quark\network\mcpe\compression\Compressor;
+use quark\network\mcpe\compression\NativeCompressor;
 use quark\network\mcpe\convert\TypeConverter;
 use quark\network\mcpe\NetworkSession;
 use quark\network\mcpe\protocol\EncodedPacket;
@@ -131,7 +133,8 @@ class ChunkCache implements ChunkListener{
 		$syncChunkSendPrepareScope = $this->world->pulse->syncChunkSendPrepare->start();
 		try{
 			$subChunkCount = ChunkSerializer::getSubChunkCount($chunk, $this->dimensionId);
-			$batch = NetworkSession::encodeBatch([EncodedPacket::encode(LevelChunkPacket::create(
+			$framed = $this->compressor instanceof NativeCompressor && $this->compressor->getNetworkType() === CompressionAlgorithm::NONE;
+			$batch = NetworkSession::encodeRawBatch([EncodedPacket::encode(LevelChunkPacket::create(
 				new ChunkPosition($chunkX, $chunkZ),
 				$this->dimensionId,
 				$subChunkCount,
@@ -140,11 +143,11 @@ class ChunkCache implements ChunkListener{
 				[],
 				ChunkSerializer::serializeFullChunk($chunk, $this->dimensionId, TypeConverter::getInstance()->getBlockTranslator(), null, $subChunkCount),
 				false
-			))]);
+			))], $framed);
 		}finally{
 			$this->world->pulse->syncChunkSendPrepare->stop($syncChunkSendPrepareScope);
 		}
-		return $this->world->getServer()->prepareBatch($batch, $this->compressor, $sync);
+		return $framed ? $batch : $this->world->getServer()->prepareBatch($batch, $this->compressor, $sync);
 	}
 
 	/**

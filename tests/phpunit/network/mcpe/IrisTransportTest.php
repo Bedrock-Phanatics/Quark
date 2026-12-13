@@ -16,6 +16,8 @@ use quark\network\mcpe\compression\NativeCompressor;
 use quark\network\mcpe\handler\SessionStartPacketHandler;
 use quark\network\mcpe\iris\IrisIdentityKey;
 use quark\network\TransportIdentityException;
+use quark\pulse\internal\PulseZones;
+use Vow\Deferred;
 use function array_fill;
 use function array_slice;
 use function base64_decode;
@@ -93,6 +95,40 @@ final class IrisTransportTest extends TestCase{
 			$session->handleStackPingResponse($echo);
 			self::assertNotNull($session->getPing());
 		}
+	}
+
+	public function testUncompressedFramesSkipOnlyTheAlgorithmByte() : void{
+		$packets = ["\xff", str_repeat("x", 65536), "last"];
+		$body = NetworkSession::encodeBatch($packets);
+		$framed = NetworkSession::encodeRawBatch($packets, true);
+		self::assertSame("\xff" . $body, $framed);
+		$split = new \ReflectionMethod(NetworkSession::class, "splitBatch");
+		foreach([$body, $framed] as $offset => $batch){
+			$decoded = $split->invoke(null, $batch, $offset);
+			self::assertInstanceOf(\Generator::class, $decoded);
+			self::assertSame($packets, iterator_to_array($decoded));
+		}
+	}
+
+	public function testImmediateBatchesCannotOvertakePendingCompression() : void{
+		PulseZones::init();
+		$session = (new \ReflectionClass(NetworkSession::class))->newInstanceWithoutConstructor();
+		/** @var \ArrayObject<int, array{string, bool, ?int}> $sent */
+		$sent = new \ArrayObject();
+		$sender = $this->createMock(PacketSender::class);
+		$sender->method("send")->willReturnCallback(static function(string $batch, bool $immediate, ?int $receipt) use ($sent) : void{
+			$sent[] = [$batch, $immediate, $receipt];
+		});
+		(new \ReflectionProperty(NetworkSession::class, "sender"))->setValue($session, $sender);
+		(new \ReflectionProperty(NetworkSession::class, "compressedQueue"))->setValue($session, new \SplQueue());
+		/** @var Deferred<string> $pending */
+		$pending = new Deferred();
+		$session->queueCompressed("first");
+		$session->queueCompressed($pending->promise);
+		$session->queueCompressed("last", true);
+		self::assertSame([["first", false, null]], $sent->getArrayCopy());
+		$pending->resolve("middle");
+		self::assertSame([["first", false, null], ["middle", false, null], ["last", true, null]], $sent->getArrayCopy());
 	}
 
 	public function testLargeBatchesSplitOnPacketBoundaries() : void{
