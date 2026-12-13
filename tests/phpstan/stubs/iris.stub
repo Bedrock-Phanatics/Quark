@@ -1,0 +1,31 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Iris;
+
+final class Server{
+	public function __construct(
+		string $endpoint,
+		int $port,
+		int $maxConnections,
+		?string $caPem = null,
+		?string $certPem = null,
+		#[\SensitiveParameter] ?string $keyPem = null,
+		?string $peerSpkiHex = null
+	){}
+
+	public function poll() : void{}
+
+	/** @return array{1, int, 0}|array{2, int, string}|array{3, int, int}|array{4, int, 0}|null */
+	public function next() : ?array{}
+
+	public function send(int $id, string $payload) : int{}
+	public function acknowledged(int $id) : int{}
+	public function close(int $id, bool $drain) : void{}
+	public function flush() : void{}
+	public function fd() : int{}
+	public function timeoutMs() : int{}
+	public static function wait(int $fd, int $timeoutMs) : bool{}
+	public function shutdown() : void{}
+}

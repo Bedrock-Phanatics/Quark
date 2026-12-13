@@ -26,6 +26,7 @@ namespace quark\network\mcpe\handler;
 use pocketmine\network\mcpe\protocol\NetworkSettingsPacket;
 use pocketmine\network\mcpe\protocol\ProtocolInfo;
 use pocketmine\network\mcpe\protocol\RequestNetworkSettingsPacket;
+use pocketmine\network\mcpe\protocol\types\CompressionAlgorithm;
 use pocketmine\network\mcpe\protocol\types\SCTPRecoveryProfile;
 use quark\network\mcpe\NetworkSession;
 
@@ -50,9 +51,10 @@ final class SessionStartPacketHandler extends PacketHandler{
 		}
 
 		//TODO: we're filling in the defaults to get pre-1.19.30 behaviour back for now, but we should explore the new options in the future
+		$algorithm = $this->session->getCompressor()->getNetworkType();
 		$settings = NetworkSettingsPacket::create(
-			NetworkSettingsPacket::COMPRESS_EVERYTHING,
-			$this->session->getCompressor()->getNetworkType(),
+			$algorithm === CompressionAlgorithm::NONE ? NetworkSettingsPacket::COMPRESS_NOTHING : NetworkSettingsPacket::COMPRESS_EVERYTHING,
+			$algorithm,
 			false,
 			0,
 			0,

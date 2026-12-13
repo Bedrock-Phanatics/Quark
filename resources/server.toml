@@ -44,7 +44,7 @@ xbox-auth = true
 enable-encryption = true
 # A proxy with one of these base64 DER public keys can log in as any player.
 trusted-proxy-keys = []
-# Require a trusted NetherNet proxy and a signed player login. Disables Query, LAN discovery and UPnP.
+# Require a trusted proxy and a signed player login. Disables Query, LAN discovery and UPnP.
 proxy-only = false
 # Forward the IPv4 UDP port via UPnP; NetherNet signaling and ICE need separate forwarding.
 upnp-forwarding = false
@@ -61,8 +61,20 @@ async = false
 async-threshold = 10000
 
 [transport]
-# Up to eight comma-separated names. Built-in transports: nethernet, raknet.
+# Built-in transports: nethernet, raknet, iris. Use iris alone with proxy-only and ext-iris.
 name = 'nethernet'
+
+[transport.iris]
+# Explicitly select 'unix' (same UID) or 'tls' (network.bind-address and network.port).
+mode = ''
+socket = 'data/iris.sock'
+# Dedicated P-384 backend signing key. All file paths are relative to the data directory or absolute.
+key-file = 'data/iris-identity.pem'
+# TLS mode also requires a CA, certificate, private key and SHA-256 hex pin of the proxy's TLS SPKI.
+ca-file = ''
+cert-file = ''
+tls-key-file = ''
+proxy-spki = ''
 
 [transport.nethernet]
 # Client retransmission timing. Choose conservative, balanced, or fast.

@@ -56,6 +56,16 @@ return array (
   'transport' =>
   array (
     'name' => 'nethernet',
+    'iris' =>
+    array (
+      'mode' => '',
+      'socket' => 'data/iris.sock',
+      'key-file' => 'data/iris-identity.pem',
+      'ca-file' => '',
+      'cert-file' => '',
+      'tls-key-file' => '',
+      'proxy-spki' => '',
+    ),
     'nethernet' =>
     array (
       'sctp-recovery-profile' => 'fast',

@@ -65,6 +65,7 @@ use quark\lang\LanguageNotFoundException;
 use quark\lang\Translatable;
 use quark\network\mcpe\auth\AuthKeyProvider;
 use quark\network\mcpe\bedwire\BedwireTransport;
+use quark\network\mcpe\iris\IrisTransport;
 use quark\network\mcpe\cache\CraftingDataCache;
 use quark\network\mcpe\cache\CreativeInventoryCache;
 use quark\network\mcpe\cache\StaticPacketCache;
@@ -1373,6 +1374,7 @@ class Server{
 			$this->network = new Network($this->logger);
 			$this->network->setName($this->getMotd());
 			$this->network->registerTransport(BedwireTransport::NAME, new BedwireTransport($this));
+			$this->network->registerTransport(IrisTransport::NAME, new IrisTransport($this));
 			$this->network->registerTransport(RakLibTransport::NAME, new RakLibTransport($this));
 
 			$this->logger->info($this->language->translate(KnownTranslationFactory::quark_server_info(
@@ -1769,8 +1771,9 @@ class Server{
 			$this->network->activateTransport($name);
 		}
 
-		if($this->proxyOnly && array_keys($this->network->getActiveTransports()) !== [BedwireTransport::NAME]){
-			$this->logger->emergency(Yml::NETWORK_PROXY_ONLY . " requires nethernet as the only game transport");
+		$active = array_keys($this->network->getActiveTransports());
+		if($this->proxyOnly && $active !== [BedwireTransport::NAME] && $active !== [IrisTransport::NAME]){
+			$this->logger->emergency(Yml::NETWORK_PROXY_ONLY . " requires a single game transport, nethernet or iris");
 			return false;
 		}
 

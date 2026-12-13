@@ -158,6 +158,14 @@ final class YmlServerProperties{
 	public const TNT_LIMITS_MAX_DISPENSER_IGNITIONS_PER_SECOND = 'tnt-limits.max-dispenser-ignitions-per-second';
 	public const TNT_LIMITS_MAX_IGNITIONS_PER_CHUNK_PER_TICK = 'tnt-limits.max-ignitions-per-chunk-per-tick';
 	public const TRANSPORT = 'transport';
+	public const TRANSPORT_IRIS = 'transport.iris';
+	public const TRANSPORT_IRIS_CA_FILE = 'transport.iris.ca-file';
+	public const TRANSPORT_IRIS_CERT_FILE = 'transport.iris.cert-file';
+	public const TRANSPORT_IRIS_KEY_FILE = 'transport.iris.key-file';
+	public const TRANSPORT_IRIS_MODE = 'transport.iris.mode';
+	public const TRANSPORT_IRIS_PROXY_SPKI = 'transport.iris.proxy-spki';
+	public const TRANSPORT_IRIS_SOCKET = 'transport.iris.socket';
+	public const TRANSPORT_IRIS_TLS_KEY_FILE = 'transport.iris.tls-key-file';
 	public const TRANSPORT_NAME = 'transport.name';
 	public const TRANSPORT_NETHERNET = 'transport.nethernet';
 	public const TRANSPORT_NETHERNET_ADVERTISE_ADDRESSES = 'transport.nethernet.advertise-addresses';

@@ -92,9 +92,10 @@ When a plugin loads after upgrading, Quark moves its old `config/plugins/<name>/
 [Server settings template](resources/server.toml) ? [Resource pack settings template](resources/resource-packs.toml)
 
 For a private Bifrost backend, set `network.proxy-only = true`, keep Xbox authentication enabled, and list
-Bifrost's public signing keys in `network.trusted-proxy-keys`. Select NetherNet as the sole game transport.
-Quark requires a trusted connection and signed forwarding in this mode. Keep Quark's TCP signaling and UDP
-ICE ports reachable only from the proxy. Standalone servers can keep the default `proxy-only = false`.
+Bifrost's public signing keys in `network.trusted-proxy-keys`. Select exactly one transport, NetherNet or
+[Iris](docs/iris.md). Both require a trusted connection and signed forwarding. With NetherNet, keep
+TCP signaling and UDP ICE ports reachable only from the proxy. Standalone servers can keep the default
+`proxy-only = false` and do not need ext-iris.
 
 `memory.garbage-collection.php-automatic` defaults to `true` and controls PHP's automatic cycle collector on the main thread and Quark's async workers. Reference counting remains active with either value. Quark's adaptive collection (`threshold`) and periodic main-thread collection (`period`) each use `0` to disable their own trigger. Explicit collection, including `/gc` and low-memory cleanup, remains available. Disabling automatic cycle collection can increase memory use. Test the change under a realistic workload.
 

@@ -1171,10 +1171,26 @@ class NetworkSession{
 					$syncMode = false;
 				}
 
-				$batch = self::encodeBatch($this->sendBuffer);
+				$packets = $this->sendBuffer;
 				$this->sendBuffer = [];
 				$ackPromises = $this->sendBufferAckPromises;
 				$this->sendBufferAckPromises = [];
+				$batch = self::encodeBatch($packets);
+				if((count($packets) > 1024 || strlen($batch) >= 2 * 1024 * 1024) && $this->enableCompression && $this->compressor->getNetworkType() === CompressionAlgorithm::NONE){
+					// Keep the receipt on the final frame so a partial write cannot complete the group.
+					unset($batch);
+					foreach(self::uncompressedFrames($packets) as [$frame, $last]){
+						$this->queueCompressedNoGamePacketFlush($frame, true, $last ? $ackPromises : []);
+						if(!$this->connected){
+							if(!$last){
+								self::cancelAll($ackPromises, "Session closed");
+							}
+							break;
+						}
+					}
+					return;
+				}
+				unset($packets);
 				if($this->sender instanceof NativeBatchPacketSender && $this->compressedQueue->isEmpty()){
 					$this->sender->sendBatch($batch, 0, $this->trackAckPromises($ackPromises));
 					return;
@@ -1190,6 +1206,26 @@ class NetworkSession{
 				PulseZones::$playerNetworkSend->stop($playerNetworkSendScope);
 			}
 		}
+	}
+
+	/**
+	 * @param list<string> $packets
+	 * @return \Generator<int, array{string, bool}, void, void>
+	 */
+	private static function uncompressedFrames(array $packets) : \Generator{
+		$group = [];
+		$bytes = 1;
+		foreach($packets as $packet){
+			$size = strlen($packet) + 5; // maximum varint length
+			if($group !== [] && (count($group) === 1024 || $bytes + $size > 2 * 1024 * 1024)){
+				yield [chr(CompressionAlgorithm::NONE->value) . self::encodeBatch($group), false];
+				$group = [];
+				$bytes = 1;
+			}
+			$group[] = $packet;
+			$bytes += $size;
+		}
+		yield [chr(CompressionAlgorithm::NONE->value) . self::encodeBatch($group), true];
 	}
 
 	/** Flushes latency sensitive packets in order, at most once per server tick. */
