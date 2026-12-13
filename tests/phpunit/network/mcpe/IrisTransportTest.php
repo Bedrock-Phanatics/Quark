@@ -5,7 +5,10 @@ declare(strict_types=1);
 namespace quark\network\mcpe;
 
 use PHPUnit\Framework\TestCase;
+use pmmp\encoding\ByteBufferReader;
+use pmmp\encoding\ByteBufferWriter;
 use pocketmine\network\mcpe\protocol\NetworkSettingsPacket;
+use pocketmine\network\mcpe\protocol\NetworkStackLatencyPacket;
 use pocketmine\network\mcpe\protocol\ProtocolInfo;
 use pocketmine\network\mcpe\protocol\RequestNetworkSettingsPacket;
 use pocketmine\network\mcpe\protocol\types\CompressionAlgorithm;
@@ -18,6 +21,7 @@ use function array_slice;
 use function base64_decode;
 use function explode;
 use function implode;
+use function intdiv;
 use function iterator_to_array;
 use function openssl_pkey_get_details;
 use function openssl_pkey_new;
@@ -66,6 +70,29 @@ final class IrisTransportTest extends TestCase{
 		self::assertSame(1, openssl_verify("Quark-Probe-v1" . $q . $b . "\0\0\0\x2a", substr($probe[1], 4), $server["key"], OPENSSL_ALGO_SHA384));
 		$this->expectException(TransportIdentityException::class);
 		$identity->verify($server["key"]);
+	}
+
+	public function testStackPingEchoScalesRemainSeparateFromProxyMarkers() : void{
+		$probe = new \ReflectionMethod(NetworkSession::class, "sendStackPingProbe");
+		$timestamp = new \ReflectionProperty(NetworkSession::class, "stackPingTimestamp");
+		foreach([0, 1, 1000, 1_000_000] as $scale){
+			$session = $this->getMockBuilder(NetworkSession::class)->disableOriginalConstructor()->onlyMethods(["sendDataPacket"])->getMock();
+			$session->expects(self::once())->method("sendDataPacket")->willReturn(true);
+			$probe->invoke($session, 1);
+			$request = $timestamp->getValue($session);
+			self::assertIsInt($request);
+			self::assertGreaterThan(0xffffffff, intdiv($request, 1000));
+			self::assertSame(1, intdiv($request, 1000) % 2);
+			self::assertLessThanOrEqual(8_589_934_591_000, $request);
+			$session->handleStackPingResponse(NetworkStackLatencyPacket::response($request + 1));
+			self::assertNull($session->getPing());
+			$writer = new ByteBufferWriter();
+			NetworkStackLatencyPacket::response($scale === 0 ? intdiv($request, 1000) : $request * $scale)->encode($writer);
+			$echo = NetworkStackLatencyPacket::response(0);
+			$echo->decode(new ByteBufferReader($writer->getData()));
+			$session->handleStackPingResponse($echo);
+			self::assertNotNull($session->getPing());
+		}
 	}
 
 	public function testLargeBatchesSplitOnPacketBoundaries() : void{

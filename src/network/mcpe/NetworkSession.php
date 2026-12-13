@@ -500,7 +500,9 @@ class NetworkSession{
 
 	private function sendStackPingProbe(int $tick) : void{
 		$this->nextStackPingTick = $tick + self::STACK_PING_INTERVAL_TICKS;
-		$this->stackPingTimestamp = random_int(1, 0xffffffff) * 1000;
+		// An odd value above uint32 cannot match Lumos markers at any echo scale.
+		// Even the largest timestamp multiplied by a million fits in signed int64.
+		$this->stackPingTimestamp = (random_int(0x80000000, 0xffffffff) * 2 + 1) * 1000;
 		$this->stackPingSentAt = hrtime(true);
 		if(!$this->sendDataPacket(NetworkStackLatencyPacket::request($this->stackPingTimestamp))){
 			$this->stackPingTimestamp = null;
@@ -513,8 +515,8 @@ class NetworkSession{
 		if($timestamp === null || $packet->needResponse || $packet->senderSubId !== 0 || $packet->recipientSubId !== 0){
 			return;
 		}
-		// Some clients divide the timestamp by 1000 before echoing it.
-		if($packet->timestamp !== $timestamp && $packet->timestamp !== intdiv($timestamp, 1000)){
+		if($packet->timestamp !== $timestamp && $packet->timestamp !== intdiv($timestamp, 1000) &&
+			$packet->timestamp !== $timestamp * 1000 && $packet->timestamp !== $timestamp * 1_000_000){
 			return;
 		}
 
