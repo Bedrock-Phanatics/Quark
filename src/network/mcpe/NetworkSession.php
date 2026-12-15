@@ -1294,7 +1294,9 @@ class NetworkSession{
 			//if the next packet causes a flush, avoid unnecessarily flushing twice
 			//however, if the next packet does *not* cause a flush, game packets should be flushed to avoid delays
 			$this->flushGamePacketQueue();
-			$this->queueCompressedNoGamePacketFlush($payload, $immediate);
+			if($this->isConnected()){
+				$this->queueCompressedNoGamePacketFlush($payload, $immediate);
+			}
 		}finally{
 			PulseZones::$playerNetworkSend->stop($playerNetworkSendScope);
 		}

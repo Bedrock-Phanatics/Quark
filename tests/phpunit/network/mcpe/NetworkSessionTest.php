@@ -355,6 +355,22 @@ final class NetworkSessionTest extends TestCase{
 		self::assertSame([], $sent);
 	}
 
+	public function testFailedFlushCannotQueueMoreBatchesAfterDisconnect() : void{
+		$sent = [];
+		$session = $this->session(static function(NetworkSession $session, string $batch) use (&$sent) : void{
+			$sent[] = $batch;
+			$session->onClientDisconnect("send failed");
+		});
+		$receipt = $session->sendDataPacketWithReceipt(SetTimePacket::create(1));
+		$session->queueCompressed("later");
+		self::assertInstanceOf(CancelledException::class, $receipt->reason());
+		self::assertCount(1, $sent);
+		/** @var Deferred<string> $pending */
+		$pending = new Deferred();
+		$session->queueCompressed($pending->promise);
+		self::assertFalse($session->hasPendingPacketBatches());
+	}
+
 	public function testReceiptsWaitForTheTransportAndResolveCumulatively() : void{
 		$receiptIds = [];
 		$session = $this->session(static function(NetworkSession $session, string $batch, ?int $receiptId) use (&$receiptIds) : void{
