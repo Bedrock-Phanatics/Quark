@@ -9,7 +9,9 @@ use pocketmine\snooze\SleeperHandlerEntry;
 use quark\thread\Thread;
 use function min;
 
-/** @internal */
+/**
+ * @internal
+ */
 final class IrisWakeupThread extends Thread{
 	private ?int $timeout = -1;
 

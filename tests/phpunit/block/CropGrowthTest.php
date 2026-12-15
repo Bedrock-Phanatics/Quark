@@ -20,6 +20,7 @@ use quark\plugin\Plugin;
 use quark\pulse\Pulse;
 use quark\world\redstone\RedstoneHarness;
 use quark\world\World;
+use function min;
 use function mt_rand;
 use function mt_srand;
 use const INF;

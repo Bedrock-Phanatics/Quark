@@ -24,8 +24,8 @@ declare(strict_types=1);
 namespace quark\block;
 
 use quark\block\utils\AgeableTrait;
-use quark\block\utils\CropGrowthHelper;
 use quark\block\utils\Crop;
+use quark\block\utils\CropGrowthHelper;
 use quark\block\utils\FortuneDropHelper;
 use quark\block\utils\StaticSupportTrait;
 use quark\item\Item;

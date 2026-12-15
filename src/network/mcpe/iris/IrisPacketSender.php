@@ -6,7 +6,9 @@ namespace quark\network\mcpe\iris;
 
 use quark\network\mcpe\PacketSender;
 
-/** @internal */
+/**
+ * @internal
+ */
 final class IrisPacketSender implements PacketSender{
 	public function __construct(private IrisInterface $interface, private int $id){}
 

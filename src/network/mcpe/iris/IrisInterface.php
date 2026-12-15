@@ -22,7 +22,9 @@ use function hrtime;
 use function random_bytes;
 use function strlen;
 
-/** @internal */
+/**
+ * @internal
+ */
 final class IrisInterface implements NetworkInterface{
 	private const EVENTS_PER_TICK = 4096;
 	private const MAX_DEFERRED_BYTES = 64 * 1024 * 1024;

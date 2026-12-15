@@ -16,7 +16,9 @@ use function strlen;
 use function substr;
 use const OPENSSL_ALGO_SHA384;
 
-/** @internal */
+/**
+ * @internal
+ */
 final class IrisIdentityKey implements TransportIdentityKey{
 	private const P384_SPKI = "\x30\x76\x30\x10\x06\x07\x2a\x86\x48\xce\x3d\x02\x01\x06\x05\x2b\x81\x04\x00\x22\x03\x62\x00";
 

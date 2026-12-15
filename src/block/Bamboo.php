@@ -23,9 +23,9 @@ declare(strict_types=1);
 
 namespace quark\block;
 
-use quark\block\utils\RandomOffsetGenerator;
 use quark\block\utils\BlockEventHelper;
 use quark\block\utils\CropGrowthHelper;
+use quark\block\utils\RandomOffsetGenerator;
 use quark\block\utils\StaticSupportTrait;
 use quark\block\utils\SupportType;
 use quark\data\runtime\RuntimeDataDescriber;
