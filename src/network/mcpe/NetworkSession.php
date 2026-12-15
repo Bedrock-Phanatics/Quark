@@ -1165,7 +1165,11 @@ class NetworkSession{
 	 * @param list<string> $packets
 	 */
 	public static function encodeRawBatch(array $packets, bool $includeHeader) : string{
-		$out = new ByteBufferWriter($includeHeader ? chr(CompressionAlgorithm::NONE->value) : "");
+		$header = $includeHeader ? chr(CompressionAlgorithm::NONE->value) : "";
+		if(count($packets) === 1 && isset($packets[0])){
+			return $header . VarInt::packUnsignedInt(strlen($packets[0])) . $packets[0];
+		}
+		$out = new ByteBufferWriter($header);
 		PacketBatch::encodeRaw($out, $packets);
 		return $out->getData();
 	}

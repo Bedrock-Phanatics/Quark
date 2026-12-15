@@ -120,6 +120,14 @@ final class NetworkSessionTest extends TestCase{
 		return $session;
 	}
 
+	public function testSinglePacketBatchLengths() : void{
+		foreach([0 => "\x00", 127 => "\x7f", 128 => "\x80\x01", 16383 => "\xff\x7f", 16384 => "\x80\x80\x01"] as $length => $prefix){
+			$packet = str_repeat("\x00", $length);
+			self::assertSame($prefix . $packet, NetworkSession::encodeBatch([$packet]));
+			self::assertSame("\xff" . $prefix . $packet, NetworkSession::encodeRawBatch([$packet], true));
+		}
+	}
+
 	public function testStackPingUsesOnlyThePendingResponse() : void{
 		$session = $this->getMockBuilder(NetworkSession::class)
 			->disableOriginalConstructor()
