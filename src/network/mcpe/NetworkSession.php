@@ -441,6 +441,10 @@ class NetworkSession{
 		return $this->info;
 	}
 
+	public function isLoggedIn() : bool{
+		return $this->loggedIn;
+	}
+
 	public function isConnected() : bool{
 		return $this->connected && !$this->disconnectGuard;
 	}

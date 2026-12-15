@@ -29,7 +29,6 @@ use quark\network\mcpe\compression\NativeCompressor;
 use quark\network\mcpe\protocol\EncodedPacket;
 use quark\pulse\internal\PulseZones;
 use quark\Server;
-use function array_all;
 use function array_values;
 use function count;
 use function log;
@@ -75,7 +74,15 @@ final class StandardPacketBroadcaster implements PacketBroadcaster{
 		foreach($encodedPackets as $encoded){
 			$packetBuffers[] = $encoded->getBytes();
 		}
-		if(array_all($recipients, static fn(NetworkSession $recipient) => $recipient->getCompressor() instanceof NativeCompressor)){
+		// Reject the entire broadcast before queuing any part of it.
+		$allNative = true;
+		foreach($recipients as $recipient){
+			if(!$recipient->isLoggedIn()){
+				$recipient->checkSendable($encodedPackets);
+			}
+			$allNative = $allNative && $recipient->getCompressor() instanceof NativeCompressor;
+		}
+		if($allNative){
 			foreach($recipients as $recipient){
 				$recipient->addEncodedToSendBuffer($encodedPackets, $packetBuffers);
 			}

@@ -255,6 +255,23 @@ final class PacketEventTest extends TestCase{
 		}
 	}
 
+	public function testRejectedBroadcastDoesNotQueueEarlierRecipients() : void{
+		$broadcaster = new \ReflectionClass(StandardPacketBroadcaster::class)->newInstanceWithoutConstructor();
+		$native = new NativeCompressor(CompressionAlgorithm::NONE);
+		foreach([$native, ZlibCompressor::getInstance()] as $compressor){
+			$ready = $this->session();
+			$joining = $this->session(loggedIn: false);
+			$this->set($ready, "compressor", $native);
+			$this->set($joining, "compressor", $compressor);
+			try{
+				$broadcaster->broadcastPackets([$ready, $joining], [SetTimePacket::create(7)]);
+				self::fail("Packet broadcast before login");
+			}catch(\InvalidArgumentException){}
+			self::assertSame([], $this->sendBuffer($ready));
+			self::assertSame([], $this->sendBuffer($joining));
+		}
+	}
+
 	public function testNativeBroadcastPreservesReplacedPacketOrder() : void{
 		$targets = [$this->session(), $this->session()];
 		foreach($targets as $target){
