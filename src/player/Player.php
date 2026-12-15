@@ -1059,7 +1059,7 @@ class Player extends Human implements CommandSender, ChunkListener, IPlayer, Nev
 						}
 					}
 				);
-				if(!$this->isConnected() || $this->nextChunkOrderRun === 0){
+				if(!$this->isConnected() || $this->nextChunkOrderRun === 0 || $session->isTransportBackpressured()){
 					break;
 				}
 			}

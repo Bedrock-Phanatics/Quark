@@ -226,6 +226,7 @@ class NetworkSession{
 
 	/** @phpstan-var \SplQueue<array{Promise<string>|string, list<Deferred<null>>, bool}> */
 	private \SplQueue $compressedQueue;
+	private bool $transportBackpressured = false;
 	private bool $latencySensitiveFlushEnabled;
 	private bool $latencySensitiveFlushPerformedThisTick = false;
 	private bool $commandSyncPending = false;
@@ -1420,6 +1421,7 @@ class NetworkSession{
 				}
 				//queued batches would never be sent, so let go of them and their buffers now
 				$this->compressedQueue = new \SplQueue();
+				$this->transportBackpressured = false;
 				$this->pendingChunkSends = [];
 				$this->ackPromisesByReceiptId = [];
 				$this->sendBufferAckPromises = [];
@@ -2042,7 +2044,17 @@ class NetworkSession{
 
 	/** @internal */
 	public function hasPendingPacketBatches() : bool{
-		return !$this->compressedQueue->isEmpty();
+		return $this->transportBackpressured || !$this->compressedQueue->isEmpty();
+	}
+
+	/** @internal */
+	public function isTransportBackpressured() : bool{
+		return $this->transportBackpressured;
+	}
+
+	/** @internal */
+	public function setTransportBackpressured(bool $backpressured) : void{
+		$this->transportBackpressured = $backpressured;
 	}
 
 	/** @internal */

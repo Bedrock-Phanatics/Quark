@@ -12,9 +12,12 @@ use pocketmine\network\mcpe\protocol\NetworkStackLatencyPacket;
 use pocketmine\network\mcpe\protocol\ProtocolInfo;
 use pocketmine\network\mcpe\protocol\RequestNetworkSettingsPacket;
 use pocketmine\network\mcpe\protocol\types\CompressionAlgorithm;
+use quark\lang\KnownTranslationFactory;
 use quark\network\mcpe\compression\NativeCompressor;
 use quark\network\mcpe\handler\SessionStartPacketHandler;
 use quark\network\mcpe\iris\IrisIdentityKey;
+use quark\network\mcpe\iris\IrisInterface;
+use quark\network\PacketHandlingException;
 use quark\network\TransportIdentityException;
 use quark\pulse\internal\PulseZones;
 use Vow\Deferred;
@@ -108,6 +111,40 @@ final class IrisTransportTest extends TestCase{
 			self::assertInstanceOf(\Generator::class, $decoded);
 			self::assertSame($packets, iterator_to_array($decoded));
 		}
+	}
+
+	public function testBadPacketDetailsStayOnTheServer() : void{
+		$interface = (new \ReflectionClass(IrisInterface::class))->newInstanceWithoutConstructor();
+		$session = $this->createMock(NetworkSession::class);
+		$session->method("handleEncoded")->willThrowException(new PacketHandlingException("internal detail"));
+		$session->expects(self::once())->method("disconnectWithError")->with(
+			"Bad packet: internal detail", KnownTranslationFactory::quark_disconnect_error_badPacket()
+		);
+		(new \ReflectionProperty(IrisInterface::class, "sessions"))->setValue($interface, [5 => $session]);
+		(new \ReflectionMethod(IrisInterface::class, "receive"))->invoke($interface, 5, "invalid");
+	}
+
+	public function testDeferredTrafficPausesOnlyTheAffectedChunkStream() : void{
+		$interface = (new \ReflectionClass(IrisInterface::class))->newInstanceWithoutConstructor();
+		$sessions = [];
+		foreach([1, 2] as $id){
+			$session = (new \ReflectionClass(NetworkSession::class))->newInstanceWithoutConstructor();
+			(new \ReflectionProperty(NetworkSession::class, "compressedQueue"))->setValue($session, new \SplQueue());
+			$sessions[$id] = $session;
+		}
+		(new \ReflectionProperty(IrisInterface::class, "sessions"))->setValue($interface, $sessions);
+		(new \ReflectionMethod(IrisInterface::class, "defer"))->invoke($interface, 1, "chunk", 4);
+		$interface->send(1, "update", true, 5);
+		self::assertTrue($sessions[1]->hasPendingPacketBatches());
+		self::assertFalse($sessions[2]->hasPendingPacketBatches());
+
+		// Simulate the last two successful writes before the writable event finishes.
+		/** @var array<int, \SplQueue<array{string, ?int}>> $queues */
+		$queues = (new \ReflectionProperty(IrisInterface::class, "deferred"))->getValue($interface);
+		self::assertSame(["chunk", 4], $queues[1]->dequeue());
+		self::assertSame(["update", 5], $queues[1]->dequeue());
+		(new \ReflectionMethod(IrisInterface::class, "resume"))->invoke($interface, 1);
+		self::assertFalse($sessions[1]->hasPendingPacketBatches());
 	}
 
 	public function testImmediateBatchesCannotOvertakePendingCompression() : void{

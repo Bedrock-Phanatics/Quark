@@ -7,6 +7,7 @@ namespace quark\network\mcpe\iris;
 use Iris\Server as Listener;
 use pocketmine\network\mcpe\protocol\types\CompressionAlgorithm;
 use pocketmine\snooze\SleeperNotifier;
+use quark\lang\KnownTranslationFactory;
 use quark\network\mcpe\compression\NativeCompressor;
 use quark\network\mcpe\convert\TypeConverter;
 use quark\network\mcpe\EntityEventBroadcaster;
@@ -210,7 +211,11 @@ final class IrisInterface implements NetworkInterface{
 			try{
 				$session->handleEncoded($bytes);
 			}catch(PacketHandlingException $e){
-				$session->disconnectWithError("Bad packet: " . $e->getMessage());
+				$session->recordNetworkSecurityEvent("packet.bad_packet_disconnect", "disconnect");
+				$session->disconnectWithError(
+					reason: "Bad packet: " . $e->getMessage(),
+					disconnectScreenMessage: KnownTranslationFactory::quark_disconnect_error_badPacket()
+				);
 			}
 		}
 	}
@@ -231,6 +236,10 @@ final class IrisInterface implements NetworkInterface{
 			}
 			return;
 		}
+		$this->defer($id, $payload, $receipt);
+	}
+
+	private function defer(int $id, string $payload, ?int $receipt) : void{
 		$size = strlen($payload) + 256;
 		$total = ($this->sessionBytes[$id] ?? 0) + $size;
 		if($total > self::MAX_SESSION_BYTES || $this->deferredBytes + $size > self::MAX_DEFERRED_BYTES ||
@@ -241,6 +250,7 @@ final class IrisInterface implements NetworkInterface{
 		if(!isset($this->deferred[$id])){
 			$this->deferred[$id] = new \SplQueue();
 			$this->deadlines[$id] = (int) hrtime(true) + self::TIMEOUT_NS;
+			$this->sessions[$id]->setTransportBackpressured(true);
 		}
 		$this->deferred[$id]->enqueue([$payload, $receipt]);
 		$this->sessionBytes[$id] = $total;
@@ -283,7 +293,9 @@ final class IrisInterface implements NetworkInterface{
 			$this->deferredBytes -= $size;
 		}
 		unset($this->deferred[$id], $this->deadlines[$id], $this->sessionBytes[$id]);
-		if(!isset($this->sessions[$id])){
+		if(isset($this->sessions[$id])){
+			$this->sessions[$id]->setTransportBackpressured(false);
+		}else{
 			$this->listener->close($id, true);
 		}
 	}
