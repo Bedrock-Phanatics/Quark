@@ -25,9 +25,11 @@ namespace quark\network\mcpe;
 
 use pocketmine\network\mcpe\protocol\ClientboundPacket;
 use quark\event\server\DataPacketSendEvent;
+use quark\network\mcpe\compression\NativeCompressor;
 use quark\network\mcpe\protocol\EncodedPacket;
 use quark\pulse\internal\PulseZones;
 use quark\Server;
+use function array_all;
 use function array_values;
 use function count;
 use function log;
@@ -69,23 +71,31 @@ final class StandardPacketBroadcaster implements PacketBroadcaster{
 			PulseZones::$playerNetworkSendEncode->stop($encodeScope);
 		}
 
-		$compressors = [];
+		$packetBuffers = [];
+		foreach($encodedPackets as $encoded){
+			$packetBuffers[] = $encoded->getBytes();
+		}
+		if(array_all($recipients, static fn(NetworkSession $recipient) => $recipient->getCompressor() instanceof NativeCompressor)){
+			foreach($recipients as $recipient){
+				$recipient->addEncodedToSendBuffer($encodedPackets, $packetBuffers);
+			}
+			return;
+		}
 
+		$compressors = [];
 		$targetsByCompressor = [];
 		foreach($recipients as $recipient){
 			//TODO: different compressors might be compatible, it might not be necessary to split them up by object
 			$compressor = $recipient->getCompressor();
-			$compressors[spl_object_id($compressor)] = $compressor;
-
-			$targetsByCompressor[spl_object_id($compressor)][] = $recipient;
+			$id = spl_object_id($compressor);
+			$compressors[$id] = $compressor;
+			$targetsByCompressor[$id][] = $recipient;
 		}
 		$totalLength = 0;
-		$packetBuffers = [];
-		foreach($encodedPackets as $encoded){
-			$buffer = $encoded->getBytes();
+		foreach($packetBuffers as $buffer){
 			//varint length prefix + packet buffer
-			$totalLength += (((int) log(strlen($buffer), 128)) + 1) + strlen($buffer);
-			$packetBuffers[] = $buffer;
+			$length = strlen($buffer);
+			$totalLength += ((int) log($length, 128)) + 1 + $length;
 		}
 
 		foreach($targetsByCompressor as $compressorId => $compressorTargets){

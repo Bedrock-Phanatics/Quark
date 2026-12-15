@@ -31,12 +31,14 @@ use pocketmine\network\mcpe\protocol\RequestChunkRadiusPacket;
 use pocketmine\network\mcpe\protocol\RequestNetworkSettingsPacket;
 use pocketmine\network\mcpe\protocol\ResourcePacksReadyForValidationPacket;
 use pocketmine\network\mcpe\protocol\SetTimePacket;
+use pocketmine\network\mcpe\protocol\types\CompressionAlgorithm;
 use quark\event\EventPriority;
 use quark\event\HandlerListManager;
 use quark\event\RegisteredListener;
 use quark\event\server\DataPacketReceiveEvent;
 use quark\event\server\DataPacketSendEvent;
 use quark\network\mcpe\compression\Compressor;
+use quark\network\mcpe\compression\NativeCompressor;
 use quark\network\mcpe\compression\ZlibCompressor;
 use quark\network\mcpe\handler\PacketHandler;
 use quark\network\mcpe\handler\PacketHandlerInspector;
@@ -250,6 +252,22 @@ final class PacketEventTest extends TestCase{
 		}catch(\InvalidArgumentException){}
 		foreach($recipients as $recipient){
 			self::assertSame([], $this->sendBuffer($recipient));
+		}
+	}
+
+	public function testNativeBroadcastPreservesReplacedPacketOrder() : void{
+		$targets = [$this->session(), $this->session()];
+		foreach($targets as $target){
+			$this->set($target, "compressor", new NativeCompressor(CompressionAlgorithm::NONE));
+		}
+		$packets = [SetTimePacket::create(3), SetTimePacket::create(7)];
+		$this->listen(DataPacketSendEvent::class, static function(DataPacketSendEvent $event) use ($packets) : void{
+			$event->setPackets($packets);
+		});
+		$broadcaster = new \ReflectionClass(StandardPacketBroadcaster::class)->newInstanceWithoutConstructor();
+		$broadcaster->broadcastPackets($targets, [SetTimePacket::create(1)]);
+		foreach($targets as $target){
+			self::assertSame([EncodedPacket::encode($packets[0]), EncodedPacket::encode($packets[1])], $this->sendBuffer($target));
 		}
 	}
 
