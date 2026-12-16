@@ -144,6 +144,7 @@ use Vow\CancelledException;
 use Vow\Deferred;
 use Vow\Promise;
 use function abs;
+use function array_filter;
 use function array_key_exists;
 use function array_key_first;
 use function array_keys;
@@ -252,6 +253,8 @@ class World implements ChunkManager{
 	 * @phpstan-var array<ChunkPosHash, array<int, Entity>>
 	 */
 	private array $entitiesByChunk = [];
+	/** @phpstan-var array<ChunkPosHash, array<int, Entity>> */
+	private array $playerTouchCandidates = [];
 	/** @phpstan-var array<ChunkPosHash, int> falling block entities in each chunk of $entitiesByChunk */
 	private array $fallingBlockCounts = [];
 	/**
@@ -3505,6 +3508,25 @@ class World implements ChunkManager{
 	 * @phpstan-return array<int, Entity>
 	 */
 	public function getNearbyEntities(AxisAlignedBB $bb, ?Entity $entity = null) : array{
+		return $this->findNearbyEntities($bb, $entity, false);
+	}
+
+	/**
+	 * @internal
+	 * @return Entity[]
+	 */
+	public function getPlayerTouchEntities(AxisAlignedBB $bb, Player $player) : array{
+		return $this->findNearbyEntities($bb, $player, true);
+	}
+
+	private static function needsPlayerTouch(Entity $entity) : bool{
+		// Players already tick and only subclasses overriding the empty callback react to touch.
+		static $overrides = [];
+		return !$entity instanceof Player || ($overrides[$entity::class] ??= (new \ReflectionMethod($entity, "onCollideWithPlayer"))->getDeclaringClass()->getName() !== Entity::class);
+	}
+
+	/** @return Entity[] */
+	private function findNearbyEntities(AxisAlignedBB $bb, ?Entity $entity, bool $playerTouch) : array{
 		$nearby = [];
 
 		$minX = ((int) floor($bb->minX - 2)) >> Chunk::COORD_BIT_SIZE;
@@ -3515,6 +3537,10 @@ class World implements ChunkManager{
 		for($x = $minX; $x <= $maxX; ++$x){
 			for($z = $minZ; $z <= $maxZ; ++$z){
 				$chunkEntities = $this->getChunkEntities($x, $z);
+				if($playerTouch && $chunkEntities !== []){
+					// Cache membership only. Spatial reads the current boxes on every query.
+					$chunkEntities = $this->playerTouchCandidates[self::chunkHash($x, $z)] ??= array_filter($chunkEntities, self::needsPlayerTouch(...));
+				}
 				if(count($chunkEntities) !== 0){
 					array_push($nearby, ...Spatial::overlapping($chunkEntities, $bb, $entity));
 				}
@@ -3882,6 +3908,7 @@ class World implements ChunkManager{
 		$pos = $entity->getPosition()->asVector3();
 		$chunkHash = World::chunkHash($pos->getFloorX() >> Chunk::COORD_BIT_SIZE, $pos->getFloorZ() >> Chunk::COORD_BIT_SIZE);
 		$this->entitiesByChunk[$chunkHash][$entity->getId()] = $entity;
+		unset($this->playerTouchCandidates[$chunkHash]);
 		if($entity instanceof FallingBlock){
 			$this->fallingBlockCounts[$chunkHash] = ($this->fallingBlockCounts[$chunkHash] ?? 0) + 1;
 			if($this->fallingStarts !== null){
@@ -3914,6 +3941,7 @@ class World implements ChunkManager{
 		$pos = $this->entityLastKnownPositions[$entity->getId()];
 		$chunkHash = World::chunkHash($pos->getFloorX() >> Chunk::COORD_BIT_SIZE, $pos->getFloorZ() >> Chunk::COORD_BIT_SIZE);
 		if(isset($this->entitiesByChunk[$chunkHash][$entity->getId()])){
+			unset($this->playerTouchCandidates[$chunkHash]);
 			if(count($this->entitiesByChunk[$chunkHash]) === 1){
 				unset($this->entitiesByChunk[$chunkHash]);
 			}else{
@@ -3964,6 +3992,7 @@ class World implements ChunkManager{
 			$oldChunkHash = World::chunkHash($oldChunkX, $oldChunkZ);
 			$fallingBlock = $entity instanceof FallingBlock;
 			if(isset($this->entitiesByChunk[$oldChunkHash][$entity->getId()])){
+				unset($this->playerTouchCandidates[$oldChunkHash]);
 				if(count($this->entitiesByChunk[$oldChunkHash]) === 1){
 					unset($this->entitiesByChunk[$oldChunkHash]);
 				}else{
@@ -3988,6 +4017,7 @@ class World implements ChunkManager{
 
 			$newChunkHash = World::chunkHash($newChunkX, $newChunkZ);
 			$this->entitiesByChunk[$newChunkHash][$entity->getId()] = $entity;
+			unset($this->playerTouchCandidates[$newChunkHash]);
 			if($fallingBlock){
 				$this->fallingBlockCounts[$newChunkHash] = ($this->fallingBlockCounts[$newChunkHash] ?? 0) + 1;
 			}
