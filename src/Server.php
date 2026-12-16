@@ -2309,9 +2309,7 @@ class Server{
 			(string) round($position->z, 4)
 		)));
 
-		foreach($this->playerList as $p){
-			$p->getNetworkSession()->onPlayerAdded($player);
-		}
+		NetworkSession::broadcastPlayerAdded($this->playerList, $player);
 		$rawUUID = $player->getUniqueId()->getBytes();
 		$this->playerList[$rawUUID] = $player;
 

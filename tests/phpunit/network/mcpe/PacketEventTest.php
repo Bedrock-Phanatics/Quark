@@ -25,6 +25,7 @@ namespace quark\network\mcpe;
 
 use PHPUnit\Framework\TestCase;
 use pocketmine\network\mcpe\protocol\ChunkRadiusUpdatedPacket;
+use pocketmine\network\mcpe\protocol\PlayerListPacket;
 use pocketmine\network\mcpe\protocol\PlayStatusPacket;
 use pocketmine\network\mcpe\protocol\ProtocolInfo;
 use pocketmine\network\mcpe\protocol\RequestChunkRadiusPacket;
@@ -32,6 +33,7 @@ use pocketmine\network\mcpe\protocol\RequestNetworkSettingsPacket;
 use pocketmine\network\mcpe\protocol\ResourcePacksReadyForValidationPacket;
 use pocketmine\network\mcpe\protocol\SetTimePacket;
 use pocketmine\network\mcpe\protocol\types\CompressionAlgorithm;
+use quark\entity\Skin;
 use quark\event\EventPriority;
 use quark\event\HandlerListManager;
 use quark\event\RegisteredListener;
@@ -40,13 +42,18 @@ use quark\event\server\DataPacketSendEvent;
 use quark\network\mcpe\compression\Compressor;
 use quark\network\mcpe\compression\NativeCompressor;
 use quark\network\mcpe\compression\ZlibCompressor;
+use quark\network\mcpe\convert\LegacySkinAdapter;
+use quark\network\mcpe\convert\TypeConverter;
 use quark\network\mcpe\handler\PacketHandler;
 use quark\network\mcpe\handler\PacketHandlerInspector;
 use quark\network\mcpe\handler\SessionStartPacketHandler;
 use quark\network\mcpe\protocol\EncodedPacket;
+use quark\player\Player;
 use quark\plugin\Plugin;
 use quark\pulse\internal\PulseZones;
 use quark\pulse\Pulse;
+use Ramsey\Uuid\Uuid;
+use function str_repeat;
 
 /**
  * Checks that plugins can still cancel and replace packets in DataPacketReceiveEvent and DataPacketSendEvent.
@@ -199,6 +206,43 @@ final class PacketEventTest extends TestCase{
 
 	private static function serverbound() : EncodedPacket{
 		return EncodedPacket::fromBytes(EncodedPacket::encode(ResourcePacksReadyForValidationPacket::create()));
+	}
+
+	public function testPlayerListAdditionSharesOnlyUnobservedSends() : void{
+		$converter = new \ReflectionClass(TypeConverter::class)->newInstanceWithoutConstructor();
+		$converter->setSkinAdapter(new LegacySkinAdapter());
+		$a = $this->session();
+		$b = $this->session();
+		$recipients = [];
+		foreach([$a, $b] as $session){
+			$this->set($session, "typeConverter", $converter);
+			$recipients[] = new class($session) extends Player{
+				public function __construct(NetworkSession $session){
+					$this->networkSession = $session;
+					$this->uuid = Uuid::uuid4();
+					$this->id = 1;
+					$this->displayName = "Alex";
+					$this->skin = new Skin("test", str_repeat("\x01", 16384));
+				}
+
+				public function __destruct(){}
+			};
+		}
+		$player = $recipients[0];
+		NetworkSession::broadcastPlayerAdded($recipients, $player);
+		self::assertSame($this->sendBuffer($a), $this->sendBuffer($b));
+		$packet = EncodedPacket::fromBytes($this->sendBuffer($a)[0])->getPacket();
+		self::assertInstanceOf(PlayerListPacket::class, $packet);
+		self::assertSame("Alex", $packet->getEntries()[0]->username);
+
+		$this->listen(DataPacketSendEvent::class, static function(DataPacketSendEvent $event) use ($a) : void{
+			if($event->getTargets() === [$a]){
+				$event->cancel();
+			}
+		});
+		NetworkSession::broadcastPlayerAdded($recipients, $player);
+		self::assertCount(1, $this->sendBuffer($a));
+		self::assertCount(2, $this->sendBuffer($b));
 	}
 
 	public function testSendListenersCannotQueueServerboundPackets() : void{

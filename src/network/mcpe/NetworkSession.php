@@ -93,6 +93,7 @@ use quark\network\mcpe\command\SoftEnumUpdates;
 use quark\network\mcpe\compression\Compressor;
 use quark\network\mcpe\compression\DecompressionException;
 use quark\network\mcpe\compression\NativeCompressor;
+use quark\network\mcpe\convert\LegacySkinAdapter;
 use quark\network\mcpe\convert\TypeConverter;
 use quark\network\mcpe\encryption\DecryptionException;
 use quark\network\mcpe\encryption\EncryptionContext;
@@ -2216,7 +2217,7 @@ class NetworkSession{
 	public function syncPlayerList(array $players) : void{
 		$entries = [];
 		foreach($players as $player){
-			$entries[] = PlayerListEntry::createAdditionEntry($player->getUniqueId(), $player->getId(), $player->getDisplayName(), $this->typeConverter->getSkinAdapter()->toSkinData($player->getSkin()), $player->getXuid());
+			$entries[] = $this->playerListEntry($player);
 		}
 		//the protocol caps a list at 1000 entries, and each carries a whole skin, so big servers send several
 		foreach(array_chunk($entries, self::PLAYER_LIST_ENTRIES_PER_PACKET) as $chunk){
@@ -2224,8 +2225,32 @@ class NetworkSession{
 		}
 	}
 
+	private function playerListEntry(Player $player) : PlayerListEntry{
+		return PlayerListEntry::createAdditionEntry($player->getUniqueId(), $player->getId(), $player->getDisplayName(), $this->typeConverter->getSkinAdapter()->toSkinData($player->getSkin()), $player->getXuid());
+	}
+
+	/**
+	 * @internal
+	 * @param Player[] $recipients
+	 */
+	public static function broadcastPlayerAdded(array $recipients, Player $player) : void{
+		$packet = null;
+		foreach($recipients as $recipient){
+			$session = $recipient->getNetworkSession();
+			if($session::class !== self::class || DataPacketSendEvent::hasHandlers() ||
+				$session->typeConverter::class !== TypeConverter::class || $session->typeConverter->getSkinAdapter()::class !== LegacySkinAdapter::class){
+				// Custom sends can change the player or skin before the next recipient.
+				$packet = null;
+				$session->onPlayerAdded($player);
+			}else{
+				$packet ??= EncodedPacket::of(PlayerListPacket::create([$session->playerListEntry($player)]));
+				$session->sendDataPacket($packet);
+			}
+		}
+	}
+
 	public function onPlayerAdded(Player $p) : void{
-		$this->sendDataPacket(PlayerListPacket::create([PlayerListEntry::createAdditionEntry($p->getUniqueId(), $p->getId(), $p->getDisplayName(), $this->typeConverter->getSkinAdapter()->toSkinData($p->getSkin()), $p->getXuid())]));
+		$this->sendDataPacket(PlayerListPacket::create([$this->playerListEntry($p)]));
 	}
 
 	public function onPlayerRemoved(Player $p) : void{
