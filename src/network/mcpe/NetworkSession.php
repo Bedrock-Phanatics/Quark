@@ -507,9 +507,9 @@ class NetworkSession{
 
 	private function sendStackPingProbe(int $tick) : void{
 		$this->nextStackPingTick = $tick + self::STACK_PING_INTERVAL_TICKS;
-		// An odd value above uint32 cannot match Lumos markers at any echo scale.
-		// Even the largest timestamp multiplied by a million fits in signed int64.
-		$this->stackPingTimestamp = (random_int(0x80000000, 0xffffffff) * 2 + 1) * 1000;
+		// Above uint32 and never divisible by 1000, so no echo scale overlaps Lumos.
+		// The even base keeps the million-fold echo aligned to 1024 for binary64 clients.
+		$this->stackPingTimestamp = (random_int(0x40000000, 0x7fffffff) * 4 + 2) * 1000;
 		$this->stackPingSentAt = hrtime(true);
 		if(!$this->sendDataPacket(NetworkStackLatencyPacket::request($this->stackPingTimestamp))){
 			$this->stackPingTimestamp = null;

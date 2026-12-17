@@ -87,7 +87,8 @@ final class IrisTransportTest extends TestCase{
 			$request = $timestamp->getValue($session);
 			self::assertIsInt($request);
 			self::assertGreaterThan(0xffffffff, intdiv($request, 1000));
-			self::assertSame(1, intdiv($request, 1000) % 2);
+			self::assertSame(2, intdiv($request, 1000) % 4);
+			self::assertSame($request * 1_000_000, (int) ($request * 1_000_000.0));
 			self::assertLessThanOrEqual(8_589_934_591_000, $request);
 			$session->handleStackPingResponse(NetworkStackLatencyPacket::response($request + 1));
 			self::assertNull($session->getPing());
