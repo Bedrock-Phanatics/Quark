@@ -66,7 +66,6 @@ use Vow\Deferred;
 use function array_map;
 use function chr;
 use function hrtime;
-use function intdiv;
 use function str_repeat;
 use function strlen;
 
@@ -149,14 +148,14 @@ final class NetworkSessionTest extends TestCase{
 		self::assertInstanceOf(NetworkStackLatencyPacket::class, $probe);
 		self::assertTrue($probe->needResponse);
 		$this->set($session, "stackPingSentAt", hrtime(true) - 20_000_000);
-		$session->handleDataPacket(EncodedPacket::encode($probe));
+		$session->handleDataPacket(EncodedPacket::encode(NetworkStackLatencyPacket::request($probe->timestamp + 1)));
 		$session->handleDataPacket(EncodedPacket::encode(NetworkStackLatencyPacket::response(0)));
 		$subclient = NetworkStackLatencyPacket::response($probe->timestamp);
 		$subclient->senderSubId = 1;
 		$session->handleDataPacket(EncodedPacket::encode($subclient));
 		self::assertNull($session->getPing());
 
-		$response = EncodedPacket::encode(NetworkStackLatencyPacket::response(intdiv($probe->timestamp, 1000)));
+		$response = EncodedPacket::encode(NetworkStackLatencyPacket::request($probe->timestamp * 1_000_000));
 		$session->handleDataPacket($response);
 		$ping = $session->getPing();
 		self::assertNotNull($ping);

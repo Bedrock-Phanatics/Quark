@@ -525,9 +525,10 @@ class NetworkSession{
 	/** @internal */
 	public function handleStackPingResponse(NetworkStackLatencyPacket $packet) : void{
 		$timestamp = $this->stackPingTimestamp;
-		if($timestamp === null || $packet->needResponse || $packet->senderSubId !== 0 || $packet->recipientSubId !== 0){
+		if($timestamp === null || $packet->senderSubId !== 0 || $packet->recipientSubId !== 0){
 			return;
 		}
+		// Some clients echo needResponse as well as the timestamp.
 		if($packet->timestamp !== $timestamp && $packet->timestamp !== intdiv($timestamp, 1000) &&
 			$packet->timestamp !== $timestamp * 1000 && $packet->timestamp !== $timestamp * 1_000_000){
 			return;
