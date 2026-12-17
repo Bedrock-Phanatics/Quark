@@ -74,6 +74,9 @@ use pocketmine\network\mcpe\protocol\UpdateAbilitiesPacket;
 use pocketmine\network\mcpe\protocol\UpdateAdventureSettingsPacket;
 use pocketmine\utils\Limits;
 use quark\command\argument\SoftEnum;
+use quark\ddui\CustomForm as DataDrivenForm;
+use quark\ddui\FormController as DataDrivenFormController;
+use quark\ddui\FormSession as DataDrivenFormSession;
 use quark\entity\effect\EffectInstance;
 use quark\event\player\PlayerDuplicateLoginEvent;
 use quark\event\player\PlayerIdentityVerifyEvent;
@@ -186,6 +189,8 @@ class NetworkSession{
 		ProtocolInfo::PLAYER_AUTH_INPUT_PACKET => 128 * 1024,
 		ProtocolInfo::ITEM_STACK_REQUEST_PACKET => 256 * 1024,
 		ProtocolInfo::VIRTUAL_CONTAINER_CLOSE_PACKET => 17,
+		ProtocolInfo::SERVERBOUND_DATA_STORE_PACKET => DataDrivenForm::MAX_TEXT_BYTES + 128,
+		ProtocolInfo::SERVERBOUND_DATA_DRIVEN_SCREEN_CLOSED_PACKET => 128,
 	];
 
 	private PacketRateLimiter $packetBatchLimiter;
@@ -256,6 +261,7 @@ class NetworkSession{
 
 	private ?InventoryManager $invManager = null;
 	private ?NpcDialogueController $npcDialogue = null;
+	private ?DataDrivenFormController $dataDrivenForms = null;
 
 	/**
 	 * @var \Closure[]|ObjectSet
@@ -1408,6 +1414,7 @@ class NetworkSession{
 			}
 			try{
 				$this->npcDialogue?->reset();
+				$this->dataDrivenForms?->reset();
 				$func();
 				$this->flushGamePacketQueue();
 			}finally{
@@ -1755,6 +1762,7 @@ class NetworkSession{
 
 	public function onServerDeath(Translatable|string $deathMessage) : void{
 		$this->npcDialogue?->reset();
+		$this->dataDrivenForms?->reset(true);
 		if($this->handler instanceof InGamePacketHandler){ //TODO: this is a bad fix for pre-spawn death, this shouldn't be reachable at all at this stage :(
 			$this->setHandler(new DeathPacketHandler($this->player, $this, $this->invManager ?? throw new AssumptionFailedError(), $deathMessage));
 		}
@@ -1954,7 +1962,27 @@ class NetworkSession{
 	}
 
 	public function onCloseAllForms() : void{
+		$this->dataDrivenForms?->reset(true);
 		$this->sendDataPacket(ClientboundCloseFormPacket::create());
+	}
+
+	/** @internal */
+	public function canOpenDataDrivenForm() : bool{
+		return $this->protocolVersion === 2259 && $this->isConnected() && $this->handler instanceof InGamePacketHandler &&
+			$this->player !== null && $this->player->spawned && $this->player->isAlive() && !$this->isChangingDimension();
+	}
+
+	/** @internal */
+	public function openDataDrivenForm(DataDrivenForm $form) : ?DataDrivenFormSession{
+		if(!$this->canOpenDataDrivenForm()){
+			return null;
+		}
+		return ($this->dataDrivenForms ??= new DataDrivenFormController($this))->open($form);
+	}
+
+	/** @internal */
+	public function getDataDrivenForms() : ?DataDrivenFormController{
+		return $this->dataDrivenForms;
 	}
 
 	/** @internal */
@@ -2073,6 +2101,7 @@ class NetworkSession{
 
 	public function onEnterWorld() : void{
 		$this->npcDialogue?->reset();
+		$this->dataDrivenForms?->reset(true);
 		if(!$this->connected || $this->sendingDimensionChange){
 			return;
 		}

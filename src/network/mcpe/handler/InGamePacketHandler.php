@@ -54,6 +54,8 @@ use pocketmine\network\mcpe\protocol\PlayerSkinPacket;
 use pocketmine\network\mcpe\protocol\RequestChunkRadiusPacket;
 use pocketmine\network\mcpe\protocol\serializer\BitSet;
 use pocketmine\network\mcpe\protocol\ServerboundCursorItemDragPacket;
+use pocketmine\network\mcpe\protocol\ServerboundDataDrivenScreenClosedPacket;
+use pocketmine\network\mcpe\protocol\ServerboundDataStorePacket;
 use pocketmine\network\mcpe\protocol\ServerboundDiagnosticsPacket;
 use pocketmine\network\mcpe\protocol\ServerboundLoadingScreenPacket;
 use pocketmine\network\mcpe\protocol\SetActorMotionPacket;
@@ -1226,6 +1228,16 @@ class InGamePacketHandler extends PacketHandler{
 
 	public function handleNpcRequest(NpcRequestPacket $packet) : bool{
 		$this->session->getNpcDialogueControllerIfCreated()?->handleResponse($packet);
+		return true;
+	}
+
+	public function handleServerboundDataStore(ServerboundDataStorePacket $packet) : bool{
+		$this->session->getDataDrivenForms()?->handleUpdate($packet->getUpdate());
+		return true;
+	}
+
+	public function handleServerboundDataDrivenScreenClosed(ServerboundDataDrivenScreenClosedPacket $packet) : bool{
+		$this->session->getDataDrivenForms()?->handleClosed($packet);
 		return true;
 	}
 
