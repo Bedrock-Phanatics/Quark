@@ -96,6 +96,14 @@ final class IrisInterface implements NetworkInterface{
 		if($this->thread?->isRunning() !== true){
 			throw new \RuntimeException("Iris wakeup thread stopped");
 		}
+		// With no native deadline or buffered work, the wakeup thread handles the next accept.
+		if(
+			$this->events === 0 && $this->sessions === [] &&
+			$this->challenges === [] && $this->deadlines === [] &&
+			$this->listener->timeoutMs() < 0
+		){
+			return;
+		}
 		$now = hrtime(true);
 		foreach($this->challenges as $id => [, $deadline]){
 			if($deadline <= $now){

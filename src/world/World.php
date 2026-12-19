@@ -1259,13 +1259,17 @@ class World implements ChunkManager{
 			$this->providerGarbageCollectionTicker = 0;
 		}
 
-		$scheduledBlockUpdatesScope = $this->pulse->scheduledBlockUpdates->start();
-		$this->runScheduledBlockUpdates($currentTick);
-		$this->pulse->scheduledBlockUpdates->stop($scheduledBlockUpdatesScope);
+		if(!$this->scheduledBlockUpdateQueue->isEmpty()){
+			$scheduledBlockUpdatesScope = $this->pulse->scheduledBlockUpdates->start();
+			$this->runScheduledBlockUpdates($currentTick);
+			$this->pulse->scheduledBlockUpdates->stop($scheduledBlockUpdatesScope);
+		}
 
-		$neighbourBlockUpdatesScope = $this->pulse->neighbourBlockUpdates->start();
-		$this->runNeighbourBlockUpdates();
-		$this->pulse->neighbourBlockUpdates->stop($neighbourBlockUpdatesScope);
+		if(!$this->neighbourBlockUpdateQueue->isEmpty()){
+			$neighbourBlockUpdatesScope = $this->pulse->neighbourBlockUpdates->start();
+			$this->runNeighbourBlockUpdates();
+			$this->pulse->neighbourBlockUpdates->stop($neighbourBlockUpdatesScope);
+		}
 
 		$entityTickScope = $this->pulse->entityTick->start();
 		//Update entities that need update
