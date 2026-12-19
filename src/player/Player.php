@@ -879,10 +879,8 @@ class Player extends Human implements CommandSender, ChunkListener, IPlayer, Nev
 			if($oldWorld !== $newWorld){
 				$location = $this->location;
 				$this->nextChunkOrderRun = 0;
-				if($this->spawnChunkLoadCount !== -1 || $this->getNetworkSession()->isChangingDimension()){
-					$this->spawnChunkLoadCount = 0;
-					$this->pendingSpawnChunks = [];
-				}
+				$this->spawnChunkLoadCount = 0;
+				$this->pendingSpawnChunks = [];
 				if($oldWorld !== null){
 					$this->unloadAllChunks($oldWorld);
 				}

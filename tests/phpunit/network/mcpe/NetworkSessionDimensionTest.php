@@ -30,6 +30,7 @@ use pocketmine\network\mcpe\protocol\ClientboundPacket;
 use pocketmine\network\mcpe\protocol\InventoryTransactionPacket;
 use pocketmine\network\mcpe\protocol\ItemStackRequestPacket;
 use pocketmine\network\mcpe\protocol\ItemStackResponsePacket;
+use pocketmine\network\mcpe\protocol\NetworkChunkPublisherUpdatePacket;
 use pocketmine\network\mcpe\protocol\PlayerActionPacket;
 use pocketmine\network\mcpe\protocol\PlayerAuthInputPacket;
 use pocketmine\network\mcpe\protocol\PlayStatusPacket;
@@ -143,8 +144,9 @@ final class NetworkSessionDimensionTest extends TestCase{
 		return $changes;
 	}
 
-	public function testSameDimensionSendsNothing() : void{
+	public function testSameDimensionResetsViewWithoutChangingDimension() : void{
 		$this->enter(Dimension::OVERWORLD);
+		self::assertEquals(NetworkChunkPublisherUpdatePacket::create(new BlockPosition(1, 64, 2), 0, []), $this->sent[0]);
 		self::assertSame([], $this->changes());
 		self::assertFalse($this->session->isChangingDimension());
 		self::assertSame(0, $this->dimensionChanges);

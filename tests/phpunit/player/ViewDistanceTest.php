@@ -26,6 +26,7 @@ namespace quark\player;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use quark\entity\Entity;
+use quark\entity\EntitySizeInfo;
 use quark\entity\Location;
 use quark\event\EventPriority;
 use quark\event\HandlerListManager;
@@ -224,6 +225,29 @@ final class ViewDistanceTest extends TestCase{
 		$player = $this->player($this->world(self::SERVER_MAX));
 		$player->setViewDistance(8);
 		self::assertSame(0, $this->nextChunkOrderRun($player));
+	}
+
+	public function testWorldSwitchRestartsTerrainLoadingAtIdenticalCoordinates() : void{
+		$player = $this->player($this->world(8));
+		$session = $player->getNetworkSession();
+		self::assertInstanceOf(MockObject::class, $session);
+		$session->method("isConnected")->willReturn(true);
+		(new \ReflectionProperty(Entity::class, "size"))->setValue($player, new EntitySizeInfo(1.8, 0.6));
+		$closed = new \ReflectionProperty(Entity::class, "closed");
+		$count = new \ReflectionProperty(Player::class, "spawnChunkLoadCount");
+		$count->setValue($player, -1);
+		$player->spawned = true;
+		$closed->setValue($player, false);
+		try{
+			$move = new \ReflectionMethod(Player::class, "setPosition");
+			self::assertTrue($move->invoke($player, $player->getPosition()));
+			self::assertSame(-1, $count->getValue($player));
+			self::assertTrue($move->invoke($player, new Location(0, 64, 0, $this->world(8), 0, 0)));
+			self::assertSame(0, $count->getValue($player));
+			self::assertSame(0, $this->nextChunkOrderRun($player));
+		}finally{
+			$closed->setValue($player, true);
+		}
 	}
 
 	public function testWorldTransfersApplyAndRestoreTheRequest() : void{

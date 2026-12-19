@@ -2111,6 +2111,10 @@ class NetworkSession{
 			$this->finishDimensionTerrain();
 			return;
 		}
+		if($this->player?->spawned && $this->isCurrentDimension()){
+			// Drop the old publisher area before the next chunk order restores the destination radius.
+			$this->syncViewAreaCenterPoint($this->player->getPosition(), 0);
+		}
 		$this->syncDimension();
 		$this->syncCurrentWorld();
 	}
