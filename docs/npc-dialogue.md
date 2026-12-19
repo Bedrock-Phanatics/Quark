@@ -82,6 +82,8 @@ $player->getNpcDialogue()?->close();
 
 Quark automatically retires pending dialogues when the player disconnects, transfers, changes worlds, or dies. Disabling the owning plugin or removing an existing NPC from the player's view also retires its dialogue.
 
+While a dialogue is open, Quark sends operators an ability update with the client-side operator flag cleared, because the client does not acknowledge closing an NPC screen while it holds that flag. The flag is restored when the dialogue ends. Permissions on the server are unchanged.
+
 Packet hooks can veto an open, update, or replacement as a group. Once Quark retires a dialogue, it queues any required close and temporary actor removal directly.
 
 ## Portraits

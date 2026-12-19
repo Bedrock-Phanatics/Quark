@@ -1832,6 +1832,14 @@ class NetworkSession{
 	}
 
 	public function syncAbilities(Player $for) : void{
+		$this->sendDataPacket($this->createAbilitiesPacket($for, $for === $this->player && $this->npcDialogue?->getActive() !== null));
+	}
+
+	/**
+	 * @internal
+	 * @param bool $hideOperator the client never acknowledges a closed NPC dialogue while it holds the operator ability
+	 */
+	public function createAbilitiesPacket(Player $for, bool $hideOperator) : UpdateAbilitiesPacket{
 		$isOp = $for->hasPermission(DefaultPermissions::ROOT_OPERATOR);
 
 		//ALL of these need to be set for the base layer, otherwise the client will cry
@@ -1839,7 +1847,7 @@ class NetworkSession{
 			AbilitiesLayer::ABILITY_ALLOW_FLIGHT => $for->getAllowFlight(),
 			AbilitiesLayer::ABILITY_FLYING => $for->isFlying(),
 			AbilitiesLayer::ABILITY_NO_CLIP => !$for->hasBlockCollision(),
-			AbilitiesLayer::ABILITY_OPERATOR => $isOp,
+			AbilitiesLayer::ABILITY_OPERATOR => $isOp && !$hideOperator,
 			AbilitiesLayer::ABILITY_TELEPORT => $for->hasPermission(DefaultPermissionNames::COMMAND_TELEPORT_SELF),
 			AbilitiesLayer::ABILITY_INVULNERABLE => $for->isCreative(),
 			AbilitiesLayer::ABILITY_MUTED => false,
@@ -1869,12 +1877,12 @@ class NetworkSession{
 			], null, null, null);
 		}
 
-		$this->sendDataPacket(UpdateAbilitiesPacket::create(new AbilitiesData(
+		return UpdateAbilitiesPacket::create(new AbilitiesData(
 			$isOp ? CommandPermissions::OPERATOR : CommandPermissions::NORMAL,
 			$isOp ? PlayerPermissions::OPERATOR : PlayerPermissions::MEMBER,
 			$for->getId(),
 			$layers
-		)));
+		));
 	}
 
 	public function syncAdventureSettings() : void{

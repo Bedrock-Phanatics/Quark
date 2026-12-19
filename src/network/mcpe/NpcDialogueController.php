@@ -35,6 +35,7 @@ use quark\entity\Entity;
 use quark\math\Vector3;
 use quark\npcdialogue\NpcDialogue;
 use quark\npcdialogue\NpcDialogueSession;
+use quark\permission\DefaultPermissions;
 use quark\player\Player;
 use quark\plugin\Plugin;
 use Ramsey\Uuid\Uuid;
@@ -98,6 +99,9 @@ final class NpcDialogueController{
 		$actionJson = $dialogue->getActionJson();
 		$snapshot = clone $dialogue;
 		$packets = $previous !== null ? self::closingPackets($previous, true, $previous->actorId !== $actorId) : [];
+		if($previous === null && $player->hasPermission(DefaultPermissions::ROOT_OPERATOR)){
+			$packets[] = $network->createAbilitiesPacket($player, true);
+		}
 		if($npc === null && !$reuseActor){
 			foreach(self::spawnPackets($network, $player, $snapshot, $actorId) as $packet){
 				$packets[] = $packet;
@@ -189,11 +193,16 @@ final class NpcDialogueController{
 		}
 
 		// Once the session is retired, a veto would strand its screen or portrait on the client.
-		if(($packets = self::closingPackets($session, $closeScreen, true)) !== []){
+		$packets = self::closingPackets($session, $closeScreen, true);
+		$player = $network->getPlayer();
+		if($player !== null && $player->hasPermission(DefaultPermissions::ROOT_OPERATOR)){
+			$packets[] = $network->createAbilitiesPacket($player, false);
+		}
+		if($packets !== []){
 			$network->addToSendBuffer($packets);
 		}
 
-		if($notify && $dialogue !== null && ($player = $network->getPlayer()) !== null && $dialogue->getOwner()->isEnabled()){
+		if($notify && $dialogue !== null && $player !== null && $dialogue->getOwner()->isEnabled()){
 			try{
 				if($button === null){
 					$dialogue->invokeClose($player);
