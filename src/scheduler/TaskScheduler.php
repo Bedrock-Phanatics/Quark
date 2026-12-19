@@ -28,14 +28,13 @@ declare(strict_types=1);
 namespace quark\scheduler;
 
 use quark\utils\ObjectSet;
-use quark\utils\ReversePriorityQueue;
 use function count;
 
 class TaskScheduler{
 	private bool $enabled = true;
 
-	/** @phpstan-var ReversePriorityQueue<int, TaskHandler<covariant Task>> */
-	protected ReversePriorityQueue $queue;
+	/** @phpstan-var \SplPriorityQueue<int, TaskHandler<covariant Task>> */
+	protected \SplPriorityQueue $queue;
 
 	/**
 	 * @var ObjectSet|TaskHandler[]
@@ -48,7 +47,7 @@ class TaskScheduler{
 	public function __construct(
 		private ?string $owner = null
 	){
-		$this->queue = new ReversePriorityQueue();
+		$this->queue = new \SplPriorityQueue();
 		$this->tasks = new ObjectSet();
 	}
 
@@ -112,15 +111,15 @@ class TaskScheduler{
 		}finally{
 			$this->tasks->remove($task);
 			if($this->queue->count() >= 64 && $this->queue->count() > count($this->tasks->toArray()) * 2){
-				/** @phpstan-var ReversePriorityQueue<int, TaskHandler<covariant Task>> $queue */
-				$queue = new ReversePriorityQueue();
+				/** @phpstan-var \SplPriorityQueue<int, TaskHandler<covariant Task>> $queue */
+				$queue = new \SplPriorityQueue();
 				while(!$this->queue->isEmpty()){
 					/** @phpstan-var TaskHandler<covariant Task> $queued */
 					$queued = $this->queue->extract();
 					if($queued->isCancelled()){
 						$this->tasks->remove($queued);
 					}else{
-						$queue->insert($queued, $queued->getNextRun());
+						$queue->insert($queued, -$queued->getNextRun());
 					}
 				}
 				$this->queue = $queue;
@@ -173,7 +172,7 @@ class TaskScheduler{
 
 		$handler->setNextRun($nextRun);
 		$this->tasks->add($handler);
-		$this->queue->insert($handler, $nextRun);
+		$this->queue->insert($handler, -$nextRun);
 
 		return $handler;
 	}
@@ -204,8 +203,9 @@ class TaskScheduler{
 			}
 			$task->run();
 			if(!$task->isCancelled() && $task->isRepeating()){
-				$task->setNextRun($this->currentTick + $task->getPeriod());
-				$this->queue->insert($task, $this->currentTick + $task->getPeriod());
+				$nextRun = $this->currentTick + $task->getPeriod();
+				$task->setNextRun($nextRun);
+				$this->queue->insert($task, -$nextRun);
 			}else{
 				$task->remove();
 				$this->tasks->remove($task);

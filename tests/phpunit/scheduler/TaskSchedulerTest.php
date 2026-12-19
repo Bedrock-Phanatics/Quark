@@ -38,6 +38,25 @@ class TaskSchedulerTest extends TestCase{
 		$this->scheduler->shutdown();
 	}
 
+	public function testRepeatingTasksKeepTheirDeadlinesAfterQueueCompaction() : void{
+		$runs = [];
+		$tasks = [];
+		for($delay = 1; $delay <= 64; ++$delay){
+			$tasks[] = $this->scheduler->scheduleDelayedRepeatingTask(new ClosureTask(static function() use (&$runs, $delay) : void{
+				$runs[] = $delay;
+			}), $delay, 3);
+		}
+		for($i = 31; $i < 64; ++$i){
+			$this->scheduler->cancelTask($tasks[$i]);
+		}
+		foreach([[], [1], [2], [3], [1, 4], [2, 5]] as $tick => $expected){
+			$runs = [];
+			$this->scheduler->mainThreadHeartbeat($tick);
+			sort($runs);
+			self::assertSame($expected, $runs);
+		}
+	}
+
 	public function testCancel() : void{
 		$task = $this->scheduler->scheduleTask(new ClosureTask(function() : void{
 			throw new CancelTaskException();
