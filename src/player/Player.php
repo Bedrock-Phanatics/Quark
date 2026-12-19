@@ -690,6 +690,11 @@ class Player extends Human implements CommandSender, ChunkListener, IPlayer, Nev
 		}
 	}
 
+	/** Applies player-specific limits without losing the client request when changing worlds. */
+	protected function limitViewDistance(int $distance) : int{
+		return $distance;
+	}
+
 	/**
 	 * Recomputes the effective view distance and tells the client when it changed.
 	 *
@@ -699,7 +704,7 @@ class Player extends Human implements CommandSender, ChunkListener, IPlayer, Nev
 		if($this->requestedViewDistance === -1){
 			return false;
 		}
-		$newViewDistance = $this->server->getAllowedViewDistance($this->requestedViewDistance, $this->getWorld());
+		$newViewDistance = $this->server->getAllowedViewDistance($this->limitViewDistance($this->requestedViewDistance), $this->getWorld());
 		if($newViewDistance === $this->viewDistance){
 			return false;
 		}
