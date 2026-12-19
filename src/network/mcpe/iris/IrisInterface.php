@@ -108,19 +108,23 @@ final class IrisInterface implements NetworkInterface{
 				$this->abort($id);
 			}
 		}
+		$resume = $this->events >= self::EVENTS_PER_TICK;
 		$this->events = 0;
-		$this->process();
+		$this->process($resume);
 	}
 
-	private function process() : void{
+	private function process(bool $resume = false) : void{
 		if(!$this->running || $this->dispatching || $this->events >= self::EVENTS_PER_TICK){
 			return;
 		}
 		$this->dispatching = true;
 		$this->flushPending = false;
 		try{
-			$this->listener->poll();
-			while($this->running && ($event = $this->listener->next()) !== null){
+			// Finish the previous poll before asking Iris for another batch.
+			if(!$resume){
+				$this->listener->poll();
+			}
+			while($this->running && $this->events < self::EVENTS_PER_TICK && ($event = $this->listener->next()) !== null){
 				++$this->events;
 				$id = $event[1];
 				switch($event[0]){
