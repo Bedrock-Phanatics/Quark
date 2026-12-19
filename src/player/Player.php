@@ -1262,6 +1262,14 @@ class Player extends Human implements CommandSender, ChunkListener, IPlayer, Nev
 	}
 
 	/**
+	 * Optional terrain footprint for bounded worlds, keyed by World::chunkHash().
+	 * @return array<int, true>|null
+	 */
+	protected function getChunkViewMask() : ?array{
+		return null;
+	}
+
+	/**
 	 * Calculates which new chunks this player needs to use, and which currently-used chunks it needs to stop using.
 	 * This is based on factors including the player's current render radius and current position.
 	 */
@@ -1285,6 +1293,7 @@ class Player extends Human implements CommandSender, ChunkListener, IPlayer, Nev
 		$keptChunks = [];
 
 		$world = $this->getWorld();
+		$viewMask = $this->getChunkViewMask();
 		$tickingChunkRadius = $world->getChunkTickRadius();
 		$keptChunkRadius = max($tickingChunkRadius, 1);
 		$spawnChunksRemaining = $this->spawnChunkLoadCount !== -1 ? $this->spawnThreshold + 1 : 0;
@@ -1295,6 +1304,10 @@ class Player extends Human implements CommandSender, ChunkListener, IPlayer, Nev
 			$this->location->getFloorX() >> Chunk::COORD_BIT_SIZE,
 			$this->location->getFloorZ() >> Chunk::COORD_BIT_SIZE
 		) as $radius => $hash){
+			// Always send the immediate neighbourhood and the full initial terrain handshake.
+			if($viewMask !== null && $radius >= 2 && $spawnChunksRemaining === 0 && !isset($viewMask[$hash])){
+				continue;
+			}
 			if($spawnChunksRemaining > 0){
 				--$spawnChunksRemaining;
 				if(($this->usedChunks[$hash] ?? null) !== UsedChunkStatus::SENT){
