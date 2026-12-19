@@ -96,10 +96,12 @@ class TaskHandler{
 	}
 
 	public function cancel() : void{
+		if($this->cancelled){
+			return;
+		}
+		$this->cancelled = true;
 		try{
-			if(!$this->isCancelled()){
-				$this->task->onCancel();
-			}
+			$this->task->onCancel();
 		}finally{
 			$this->remove();
 		}
@@ -110,7 +112,9 @@ class TaskHandler{
 	 */
 	public function remove() : void{
 		$this->cancelled = true;
-		$this->task->setHandler(null);
+		if($this->task->getHandler() === $this){
+			$this->task->setHandler(null);
+		}
 	}
 
 	/**

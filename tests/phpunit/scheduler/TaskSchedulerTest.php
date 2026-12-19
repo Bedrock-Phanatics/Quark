@@ -57,6 +57,72 @@ class TaskSchedulerTest extends TestCase{
 		}
 	}
 
+	public function testOldHandlerCannotDetachRescheduledTask() : void{
+		$task = new class($this->scheduler) extends Task{
+			public int $runs = 0;
+			public function __construct(private TaskScheduler $scheduler){}
+
+			public function onRun() : void{
+				if(++$this->runs === 1){
+					$this->getHandler()?->cancel();
+					$this->scheduler->scheduleDelayedTask($this, 1);
+				}
+			}
+		};
+		$old = $this->scheduler->scheduleTask($task);
+		$this->scheduler->mainThreadHeartbeat(0);
+		$old->cancel();
+		self::assertNotNull($task->getHandler());
+		$this->scheduler->mainThreadHeartbeat(1);
+		self::assertSame(2, $task->runs);
+		self::assertNull($task->getHandler());
+	}
+
+	public function testFailedTaskIsReleased() : void{
+		$task = new ClosureTask(static function() : void{
+			throw new \RuntimeException("Failed task");
+		});
+		$handler = $this->scheduler->scheduleRepeatingTask($task, 1);
+		try{
+			$this->scheduler->mainThreadHeartbeat(0);
+			self::fail("Task failure was swallowed");
+		}catch(\RuntimeException $e){
+			self::assertSame("Failed task", $e->getMessage());
+		}
+		self::assertFalse($this->scheduler->isQueued($handler));
+		self::assertNull($task->getHandler());
+	}
+
+	public function testBulkCancellationFinishesCleanupAndPreservesNewTasks() : void{
+		$task = new class($this->scheduler) extends Task{
+			public int $cancellations = 0;
+			public bool $ran = false;
+			public function __construct(private TaskScheduler $scheduler){}
+
+			public function onRun() : void{}
+
+			public function onCancel() : void{
+				if(++$this->cancellations === 1){
+					$this->getHandler()?->cancel();
+				}
+				$this->scheduler->scheduleTask(new ClosureTask(function() : void{ $this->ran = true; }));
+				throw new \RuntimeException("Cancellation failed");
+			}
+		};
+		$this->scheduler->scheduleTask($task);
+		$other = $this->scheduler->scheduleTask(new ClosureTask(static function() : void{ self::fail(); }));
+		try{
+			$this->scheduler->cancelAllTasks();
+			self::fail("Cancellation failure was swallowed");
+		}catch(\RuntimeException $e){
+			self::assertSame("Cancellation failed", $e->getMessage());
+		}
+		self::assertSame(1, $task->cancellations);
+		self::assertTrue($other->isCancelled());
+		$this->scheduler->mainThreadHeartbeat(0);
+		self::assertTrue($task->ran);
+	}
+
 	public function testCancel() : void{
 		$task = $this->scheduler->scheduleTask(new ClosureTask(function() : void{
 			throw new CancelTaskException();

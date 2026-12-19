@@ -92,12 +92,20 @@ class TaskScheduler{
 	}
 
 	public function cancelAllTasks() : void{
-		foreach($this->tasks as $id => $task){
-			$task->cancel();
-		}
+		// Cancellation callbacks may schedule new tasks.
+		$tasks = $this->tasks->toArray();
 		$this->tasks->clear();
-		while(!$this->queue->isEmpty()){
-			$this->queue->extract();
+		$this->queue = new \SplPriorityQueue();
+		$failure = null;
+		foreach($tasks as $task){
+			try{
+				$task->cancel();
+			}catch(\Throwable $e){
+				$failure ??= $e;
+			}
+		}
+		if($failure !== null){
+			throw $failure;
 		}
 	}
 
@@ -201,14 +209,20 @@ class TaskScheduler{
 				$this->tasks->remove($task);
 				continue;
 			}
-			$task->run();
-			if(!$task->isCancelled() && $task->isRepeating()){
-				$nextRun = $this->currentTick + $task->getPeriod();
-				$task->setNextRun($nextRun);
-				$this->queue->insert($task, -$nextRun);
-			}else{
-				$task->remove();
-				$this->tasks->remove($task);
+			$rescheduled = false;
+			try{
+				$task->run();
+				if(!$task->isCancelled() && $task->isRepeating()){
+					$nextRun = $this->currentTick + $task->getPeriod();
+					$task->setNextRun($nextRun);
+					$this->queue->insert($task, -$nextRun);
+					$rescheduled = true;
+				}
+			}finally{
+				if(!$rescheduled){
+					$task->remove();
+					$this->tasks->remove($task);
+				}
 			}
 		}
 	}
