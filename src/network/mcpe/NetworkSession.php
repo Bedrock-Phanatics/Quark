@@ -1269,19 +1269,21 @@ class NetworkSession{
 		if(!$this->latencySensitiveFlushEnabled || !$this->connected){
 			return;
 		}
-		if($synchronizePlayerAttributes ? $this->victimFeedbackFlushed : $this->combatFlushed){
+		if($this->victimFeedbackFlushed || (!$synchronizePlayerAttributes && $this->combatFlushed)){
 			return;
 		}
 
 		if($synchronizePlayerAttributes){
+			// Attribute send hooks can trigger another hit before this batch is queued.
+			$this->victimFeedbackFlushed = true;
 			$this->synchronizePlayerAttributes();
 		}
-		if(count($this->sendBuffer) === 0){
+		if(!$this->connected || $this->sendBuffer === []){
+			$this->victimFeedbackFlushed = false;
 			return;
 		}
 
 		$this->combatFlushed = true;
-		$this->victimFeedbackFlushed = $synchronizePlayerAttributes;
 		$this->flushGamePacketQueue();
 	}
 
@@ -1291,9 +1293,20 @@ class NetworkSession{
 		}
 
 		$dirtyAttributes = $this->player->getAttributeMap()->needSend();
-		$this->entityEventBroadcaster->syncAttributes([$this], $this->player, $dirtyAttributes);
+		if($dirtyAttributes === []){
+			return;
+		}
+		// Changes made by send hooks must remain dirty for the next update.
 		foreach($dirtyAttributes as $attribute){
 			$attribute->markSynchronized();
+		}
+		try{
+			$this->entityEventBroadcaster->syncAttributes([$this], $this->player, $dirtyAttributes);
+		}catch(\Throwable $e){
+			foreach($dirtyAttributes as $attribute){
+				$attribute->markSynchronized(false);
+			}
+			throw $e;
 		}
 	}
 
