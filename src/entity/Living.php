@@ -42,6 +42,7 @@ use quark\entity\animation\RespawnAnimation;
 use quark\entity\effect\EffectInstance;
 use quark\entity\effect\EffectManager;
 use quark\entity\effect\VanillaEffects;
+use quark\entity\projectile\Arrow;
 use quark\event\entity\EntityDamageByChildEntityEvent;
 use quark\event\entity\EntityDamageByEntityEvent;
 use quark\event\entity\EntityDamageEvent;
@@ -579,17 +580,18 @@ abstract class Living extends Entity{
 
 			$this->attackTime = $source->getAttackCooldown();
 
-			if($source instanceof EntityDamageByChildEntityEvent){
-				$e = $source->getChild();
+			if($source instanceof EntityDamageByEntityEvent){
+				$child = $source instanceof EntityDamageByChildEntityEvent;
+				$e = $child ? $source->getChild() : $source->getDamager();
 				if($e !== null){
-					$motion = $e->getMotion();
-					$this->knockBack($motion->x, $motion->z, $source->getKnockBack(), $source->getVerticalKnockBackLimit());
-				}
-			}elseif($source instanceof EntityDamageByEntityEvent){
-				$e = $source->getDamager();
-				if($e !== null){
-					$deltaX = $this->location->x - $e->location->x;
-					$deltaZ = $this->location->z - $e->location->z;
+					if($child || ($e instanceof Arrow && $e->getPunchKnockback() > 0)){
+						$motion = $e->getMotion();
+						$deltaX = $motion->x;
+						$deltaZ = $motion->z;
+					}else{
+						$deltaX = $this->location->x - $e->location->x;
+						$deltaZ = $this->location->z - $e->location->z;
+					}
 					$this->knockBack($deltaX, $deltaZ, $source->getKnockBack(), $source->getVerticalKnockBackLimit());
 				}
 			}
@@ -609,11 +611,11 @@ abstract class Living extends Entity{
 	}
 
 	public function knockBack(float $x, float $z, float $force = self::DEFAULT_KNOCKBACK_FORCE, ?float $verticalLimit = self::DEFAULT_KNOCKBACK_VERTICAL_LIMIT) : void{
-		$f = sqrt($x * $x + $z * $z);
-		if($f <= 0){
+		if($force === 0.0 || ($x === 0.0 && $z === 0.0)){
 			return;
 		}
-		if(mt_rand() / mt_getrandmax() > $this->knockbackResistanceAttr->getValue()){
+		$resistance = $this->knockbackResistanceAttr->getValue();
+		if($resistance === 0.0 || mt_rand() / mt_getrandmax() > $resistance){
 			try{
 				$motion = Physics::knockBack($this->motion, $x, $z, $force, $verticalLimit);
 			}catch(\ValueError){

@@ -12,8 +12,10 @@ use quark\block\custom\UnknownCustomBlock;
 use quark\block\tile\dispenser\ArmorDispensableItem;
 use quark\data\bedrock\block\BlockStateData;
 use quark\entity\animation\Animation;
+use quark\entity\Attribute;
 use quark\entity\AttributeMap;
 use quark\entity\effect\EffectManager;
+use quark\entity\Entity;
 use quark\entity\EntitySizeInfo;
 use quark\entity\HungerManager;
 use quark\entity\Living;
@@ -54,6 +56,7 @@ use const M_SQRT3;
 final class CustomEquipmentTest extends TestCase{
 	private EquipmentTestPlayer $attacker;
 	private EquipmentTestVictim $victim;
+	private ?Arrow $arrow = null;
 	private World&MockObject $world;
 	private Plugin $plugin;
 
@@ -67,7 +70,11 @@ final class CustomEquipmentTest extends TestCase{
 		$this->victim = new \ReflectionClass(EquipmentTestVictim::class)->newInstanceWithoutConstructor();
 		$this->victim->initialize($this->world);
 		$manager = $this->createMock(WorldManager::class);
-		$manager->method("findEntity")->willReturn($this->attacker);
+		$manager->method("findEntity")->willReturnCallback(fn(int $id) : ?Entity => match($id){
+			1 => $this->attacker,
+			3 => $this->arrow,
+			default => null
+		});
 		$server->method("getWorldManager")->willReturn($manager);
 		$this->plugin = $this->createMock(Plugin::class);
 	}
@@ -107,7 +114,8 @@ final class CustomEquipmentTest extends TestCase{
 		self::assertTrue($this->attacker->attackEntity($this->victim));
 		self::assertFalse($this->attacker->attackEntity($this->victim));
 		self::assertSame(1, $this->victim->knockbacks);
-		self::assertSame(1.2, $this->victim->lastForce);
+		self::assertSame(1.2, $this->victim->getMotion()->z);
+		self::assertSame(0.4, $this->victim->getMotion()->y);
 	}
 
 	public function testPluginCanOverrideTheWholeEnchantedImpulse() : void{
@@ -118,13 +126,40 @@ final class CustomEquipmentTest extends TestCase{
 		});
 		self::assertTrue($this->attacker->attackEntity($this->victim));
 		self::assertSame(1, $this->victim->knockbacks);
-		self::assertSame(0.25, $this->victim->lastForce);
+		self::assertSame(0.25, $this->victim->getMotion()->z);
 	}
 
-	public function testPunchUsesDamageEventAndDoesNotPushOnCancellation() : void{
-		$arrow = new class extends Arrow{
-			public function __construct(){
+	public function testDisabledKnockbackPreservesExistingMotion() : void{
+		$this->attacker->setMainHandItem($this->sword()->addEnchantment(VanillaEnchantments::KNOCKBACK(), 2));
+		$motion = new Vector3(0.2, 0.3, 0);
+		$this->victim->setMotion($motion);
+		$this->listen(static function(EntityDamageByEntityEvent $event) : void{ $event->setKnockBack(0.0); });
+		self::assertTrue($this->attacker->attackEntity($this->victim));
+		self::assertTrue($motion->equals($this->victim->getMotion()));
+
+		HandlerListManager::global()->unregisterAll($this->plugin);
+		$this->victim->resetAttackState();
+		$resistance = $this->victim->getAttributeMap()->get(Attribute::KNOCKBACK_RESISTANCE);
+		self::assertNotNull($resistance);
+		$resistance->setValue(1.0);
+		self::assertTrue($this->attacker->attackEntity($this->victim));
+		self::assertSame(1, $this->victim->knockbacks);
+		self::assertTrue($motion->equals($this->victim->getMotion()));
+	}
+
+	/** @return \Generator<string, array{bool}> */
+	public static function arrowOwners() : \Generator{
+		yield "dispenser" => [false];
+		yield "player" => [true];
+	}
+
+	/** @dataProvider arrowOwners */
+	public function testPunchUsesDamageEventAndDoesNotPushOnCancellation(bool $hasOwner) : void{
+		$arrow = new class($this->world) extends Arrow{
+			public function __construct(World $world){
 				$this->id = 3;
+				$this->server = $world->getServer();
+				$this->location = new Location(0.2, 64, 0.5, $world, 0, 0);
 				$this->motion = new Vector3(0, 0, 1);
 				$this->setPunchKnockback(2);
 			}
@@ -136,7 +171,10 @@ final class CustomEquipmentTest extends TestCase{
 			public function flagForDespawn() : void{}
 			public function __destruct(){}
 		};
-		$this->victim->setMotion(Vector3::zero());
+		$this->arrow = $arrow;
+		if($hasOwner){
+			$arrow->setOwningEntity($this->attacker);
+		}
 		$this->listen(static function(EntityDamageByEntityEvent $event) : void{ $event->cancel(); });
 		$arrow->hit($this->victim);
 		self::assertSame(0, $this->victim->knockbacks);
@@ -145,7 +183,9 @@ final class CustomEquipmentTest extends TestCase{
 		HandlerListManager::global()->unregisterAll($this->plugin);
 		$arrow->hit($this->victim);
 		self::assertSame(1, $this->victim->knockbacks);
-		self::assertSame(1.6, $this->victim->lastForce);
+		self::assertSame(0.0, $this->victim->getMotion()->x);
+		self::assertSame(1.6, $this->victim->getMotion()->z);
+		self::assertSame(0.5, $this->victim->getMotion()->y);
 	}
 
 	public function testCancelledAttackPreservesBothInventoriesAndHealth() : void{
@@ -349,10 +389,10 @@ final class EquipmentTestPlayer extends Player{
 
 final class EquipmentTestVictim extends Living{
 	public int $knockbacks = 0;
-	public float $lastForce = 0.0;
 
 	public function initialize(World $world) : void{
 		$this->id = 2;
+		$this->motion = Vector3::zero();
 		$this->location = new Location(0, 64, 1, $world, 0, 0);
 		$this->size = new EntitySizeInfo(1.8, 0.6);
 		$this->attributeMap = new AttributeMap();
@@ -373,9 +413,9 @@ final class EquipmentTestVictim extends Living{
 
 	protected function getInitialSizeInfo() : EntitySizeInfo{ return new EntitySizeInfo(1.8, 0.6); }
 
-	public function knockBack(float $x, float $z, float $force = self::DEFAULT_KNOCKBACK_FORCE, ?float $verticalLimit = self::DEFAULT_KNOCKBACK_VERTICAL_LIMIT) : void{
+	public function setMotion(Vector3 $motion) : bool{
 		++$this->knockbacks;
-		$this->lastForce = $force;
+		return parent::setMotion($motion);
 	}
 
 	protected function doHitAnimation() : void{}
