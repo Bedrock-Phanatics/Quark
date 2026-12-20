@@ -217,7 +217,7 @@ final class PacketEventTest extends TestCase{
 		foreach([$a, $b] as $session){
 			$this->set($session, "typeConverter", $converter);
 			$recipients[] = new class($session) extends Player{
-				public function __construct(NetworkSession $session){
+				public function __construct(NetworkSession $session){ // @phpstan-ignore constructor.missingParentCall (bypass player init)
 					$this->networkSession = $session;
 					$this->uuid = Uuid::uuid4();
 					$this->id = 1;

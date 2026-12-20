@@ -57,7 +57,7 @@ final class WorldPlayerTouchTest extends TestCase{
 }
 
 class TouchTestPlayer extends Player{
-	public function __construct(World $world, int $id){
+	public function __construct(World $world, int $id){ // @phpstan-ignore constructor.missingParentCall (bypass player init)
 		$this->id = $id;
 		$this->location = new Location(4, 64, 4, $world, 0, 0);
 		$this->moveToX(4);

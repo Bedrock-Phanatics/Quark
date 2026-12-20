@@ -24,6 +24,7 @@ declare(strict_types=1);
 namespace quark\scheduler;
 
 use PHPUnit\Framework\TestCase;
+use function sort;
 
 class TaskSchedulerTest extends TestCase{
 

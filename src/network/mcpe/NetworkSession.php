@@ -1179,7 +1179,7 @@ class NetworkSession{
 	 */
 	public static function encodeRawBatch(array $packets, bool $includeHeader) : string{
 		$header = $includeHeader ? chr(CompressionAlgorithm::NONE->value) : "";
-		if(count($packets) === 1 && isset($packets[0])){
+		if(count($packets) === 1){
 			return $header . VarInt::packUnsignedInt(strlen($packets[0])) . $packets[0];
 		}
 		$out = new ByteBufferWriter($header);
@@ -2137,7 +2137,7 @@ class NetworkSession{
 			$this->finishDimensionTerrain();
 			return;
 		}
-		if($this->player?->spawned && $this->isCurrentDimension()){
+		if($this->player !== null && $this->player->spawned && $this->isCurrentDimension()){
 			// Drop the old publisher area before the next chunk order restores the destination radius.
 			$this->syncViewAreaCenterPoint($this->player->getPosition(), 0);
 		}

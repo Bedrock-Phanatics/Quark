@@ -156,7 +156,7 @@ final class CustomEquipmentTest extends TestCase{
 	/** @dataProvider arrowOwners */
 	public function testPunchUsesDamageEventAndDoesNotPushOnCancellation(bool $hasOwner) : void{
 		$arrow = new class($this->world) extends Arrow{
-			public function __construct(World $world){
+			public function __construct(World $world){ // @phpstan-ignore constructor.missingParentCall (bypass entity init)
 				$this->id = 3;
 				$this->server = $world->getServer();
 				$this->location = new Location(0.2, 64, 0.5, $world, 0, 0);
