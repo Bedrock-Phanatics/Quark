@@ -115,6 +115,7 @@ use quark\inventory\VirtualInventoryWindow;
 use quark\item\ConsumableItem;
 use quark\item\Durable;
 use quark\item\enchantment\EnchantmentInstance;
+use quark\item\enchantment\KnockbackEnchantment;
 use quark\item\enchantment\MeleeWeaponEnchantment;
 use quark\item\Item;
 use quark\item\ItemUseResult;
@@ -2366,6 +2367,11 @@ class Player extends Human implements CommandSender, ChunkListener, IPlayer, Nev
 		foreach($heldItem->getEnchantments() as $enchantment){
 			$type = $enchantment->getType();
 			if($type instanceof MeleeWeaponEnchantment && $type->isApplicableTo($entity)){
+				if($type::class === KnockbackEnchantment::class){
+					// The old second impulse halved the base impulse before adding the enchantment.
+					$ev->setKnockBack(($ev->getKnockBack() + $enchantment->getLevel()) * 0.5);
+					continue;
+				}
 				$meleeEnchantmentDamage += $type->getDamageBonus($enchantment->getLevel());
 				$meleeEnchantments[] = $enchantment;
 			}

@@ -18,6 +18,7 @@ use quark\entity\EntitySizeInfo;
 use quark\entity\HungerManager;
 use quark\entity\Living;
 use quark\entity\Location;
+use quark\entity\projectile\Arrow;
 use quark\event\entity\EntityDamageByEntityEvent;
 use quark\event\entity\EntityDamageEvent;
 use quark\event\EventPriority;
@@ -34,6 +35,8 @@ use quark\inventory\transaction\TransactionValidationException;
 use quark\item\custom\CustomSword;
 use quark\item\enchantment\ItemEnchantmentTags;
 use quark\item\enchantment\VanillaEnchantments;
+use quark\math\AxisAlignedBB;
+use quark\math\RayTraceResult;
 use quark\math\Vector3;
 use quark\player\GameMode;
 use quark\player\Player;
@@ -97,6 +100,52 @@ final class CustomEquipmentTest extends TestCase{
 		self::assertInstanceOf(CustomSword::class, $item);
 		self::assertSame(1, $item->getDamage());
 		self::assertSame(1, $this->victim->knockbacks);
+	}
+
+	public function testKnockbackEnchantmentUsesOneImpulseAndRespectsCooldown() : void{
+		$this->attacker->setMainHandItem($this->sword()->addEnchantment(VanillaEnchantments::KNOCKBACK(), 2));
+		self::assertTrue($this->attacker->attackEntity($this->victim));
+		self::assertFalse($this->attacker->attackEntity($this->victim));
+		self::assertSame(1, $this->victim->knockbacks);
+		self::assertSame(1.2, $this->victim->lastForce);
+	}
+
+	public function testPluginCanOverrideTheWholeEnchantedImpulse() : void{
+		$this->attacker->setMainHandItem($this->sword()->addEnchantment(VanillaEnchantments::KNOCKBACK(), 1));
+		$this->listen(static function(EntityDamageByEntityEvent $event) : void{
+			self::assertSame(0.7, $event->getKnockBack());
+			$event->setKnockBack(0.25);
+		});
+		self::assertTrue($this->attacker->attackEntity($this->victim));
+		self::assertSame(1, $this->victim->knockbacks);
+		self::assertSame(0.25, $this->victim->lastForce);
+	}
+
+	public function testPunchUsesDamageEventAndDoesNotPushOnCancellation() : void{
+		$arrow = new class extends Arrow{
+			public function __construct(){
+				$this->id = 3;
+				$this->motion = new Vector3(0, 0, 1);
+				$this->setPunchKnockback(2);
+			}
+
+			public function hit(Living $victim) : void{
+				$this->onHitEntity($victim, new RayTraceResult(new AxisAlignedBB(0, 0, 0, 1, 1, 1), 0, Vector3::zero()));
+			}
+
+			public function flagForDespawn() : void{}
+			public function __destruct(){}
+		};
+		$this->victim->setMotion(Vector3::zero());
+		$this->listen(static function(EntityDamageByEntityEvent $event) : void{ $event->cancel(); });
+		$arrow->hit($this->victim);
+		self::assertSame(0, $this->victim->knockbacks);
+		self::assertSame(0.0, $this->victim->getMotion()->lengthSquared());
+
+		HandlerListManager::global()->unregisterAll($this->plugin);
+		$arrow->hit($this->victim);
+		self::assertSame(1, $this->victim->knockbacks);
+		self::assertSame(1.6, $this->victim->lastForce);
 	}
 
 	public function testCancelledAttackPreservesBothInventoriesAndHealth() : void{
@@ -300,6 +349,7 @@ final class EquipmentTestPlayer extends Player{
 
 final class EquipmentTestVictim extends Living{
 	public int $knockbacks = 0;
+	public float $lastForce = 0.0;
 
 	public function initialize(World $world) : void{
 		$this->id = 2;
@@ -323,7 +373,10 @@ final class EquipmentTestVictim extends Living{
 
 	protected function getInitialSizeInfo() : EntitySizeInfo{ return new EntitySizeInfo(1.8, 0.6); }
 
-	public function knockBack(float $x, float $z, float $force = self::DEFAULT_KNOCKBACK_FORCE, ?float $verticalLimit = self::DEFAULT_KNOCKBACK_VERTICAL_LIMIT) : void{ ++$this->knockbacks; }
+	public function knockBack(float $x, float $z, float $force = self::DEFAULT_KNOCKBACK_FORCE, ?float $verticalLimit = self::DEFAULT_KNOCKBACK_VERTICAL_LIMIT) : void{
+		++$this->knockbacks;
+		$this->lastForce = $force;
+	}
 
 	protected function doHitAnimation() : void{}
 

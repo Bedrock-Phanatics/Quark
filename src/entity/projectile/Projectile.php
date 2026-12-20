@@ -330,6 +330,13 @@ abstract class Projectile extends Entity{
 				$ev = new EntityDamageByChildEntityEvent($owner, $this, $entityHit, EntityDamageEvent::CAUSE_PROJECTILE, $damage);
 			}
 
+			if(
+				$this instanceof Arrow && ($punch = $this->getPunchKnockback()) > 0 &&
+				($this->motion->x !== 0.0 || $this->motion->z !== 0.0)
+			){
+				$ev->setKnockBack($ev->getKnockBack() + $punch * 0.6);
+				$ev->setVerticalKnockBackLimit($ev->getVerticalKnockBackLimit() + 0.1);
+			}
 			$entityHit->attack($ev);
 			if(!$ev->isCancelled() && $ev->getFinalDamage() > 0){
 				$this->pendingFeedbackVictim = $entityHit instanceof Player ? $entityHit : null;
