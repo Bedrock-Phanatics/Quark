@@ -234,7 +234,8 @@ class NetworkSession{
 	private \SplQueue $compressedQueue;
 	private bool $transportBackpressured = false;
 	private bool $latencySensitiveFlushEnabled;
-	private bool $latencySensitiveFlushPerformedThisTick = false;
+	private bool $combatFlushed = false;
+	private bool $victimFeedbackFlushed = false;
 	private bool $commandSyncPending = false;
 	/** @phpstan-var array<string, int> */
 	private array $softEnumVersions = [];
@@ -1263,9 +1264,12 @@ class NetworkSession{
 		yield [self::encodeRawBatch($group, true), true];
 	}
 
-	/** Flushes latency sensitive packets in order, at most once per server tick. */
+	/** Taking a hit after attacking can flush once more in the same tick. */
 	public function flushLatencySensitiveOutput(bool $synchronizePlayerAttributes = false) : void{
-		if(!$this->latencySensitiveFlushEnabled || $this->latencySensitiveFlushPerformedThisTick || !$this->connected){
+		if(!$this->latencySensitiveFlushEnabled || !$this->connected){
+			return;
+		}
+		if($synchronizePlayerAttributes ? $this->victimFeedbackFlushed : $this->combatFlushed){
 			return;
 		}
 
@@ -1276,7 +1280,8 @@ class NetworkSession{
 			return;
 		}
 
-		$this->latencySensitiveFlushPerformedThisTick = true;
+		$this->combatFlushed = true;
+		$this->victimFeedbackFlushed = $synchronizePlayerAttributes;
 		$this->flushGamePacketQueue();
 	}
 
@@ -2341,7 +2346,7 @@ class NetworkSession{
 	}
 
 	public function tick() : void{
-		$this->latencySensitiveFlushPerformedThisTick = false;
+		$this->combatFlushed = $this->victimFeedbackFlushed = false;
 		if(!$this->isConnected()){
 			$this->dispose();
 			return;

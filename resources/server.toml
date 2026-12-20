@@ -20,7 +20,7 @@ force-gamemode = false
 difficulty = 2
 hardcore = false
 pvp = true
-# Flush combat feedback early, at most once per player per tick.
+# Flush combat feedback early once per tick, and once more if hit after attacking.
 combat-low-latency-feedback = true
 
 [player]

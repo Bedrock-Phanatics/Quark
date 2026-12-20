@@ -148,6 +148,30 @@ final class IrisTransportTest extends TestCase{
 		self::assertFalse($sessions[1]->hasPendingPacketBatches());
 	}
 
+	public function testHitTradeFlushesVictimFeedbackAfterAttackingOnce() : void{
+		PulseZones::init();
+		$session = (new \ReflectionClass(NetworkSession::class))->newInstanceWithoutConstructor();
+		$sender = $this->createMock(PacketSender::class);
+		$sender->expects(self::exactly(2))->method("send");
+		(new \ReflectionProperty(NetworkSession::class, "sender"))->setValue($session, $sender);
+		(new \ReflectionProperty(NetworkSession::class, "compressedQueue"))->setValue($session, new \SplQueue());
+		$enabled = new \ReflectionProperty(NetworkSession::class, "latencySensitiveFlushEnabled");
+		$enabled->setValue($session, false);
+		$buffer = new \ReflectionProperty(NetworkSession::class, "sendBuffer");
+		$buffer->setValue($session, ["attack"]);
+		$session->flushLatencySensitiveOutput(true);
+		self::assertSame(["attack"], $buffer->getValue($session));
+		$enabled->setValue($session, true);
+		$session->flushLatencySensitiveOutput();
+		$buffer->setValue($session, ["motion"]);
+		$session->flushLatencySensitiveOutput(true);
+		self::assertSame([], $buffer->getValue($session));
+		$buffer->setValue($session, ["later"]);
+		$session->flushLatencySensitiveOutput(true);
+		$session->flushLatencySensitiveOutput();
+		self::assertSame(["later"], $buffer->getValue($session));
+	}
+
 	public function testImmediateBatchesCannotOvertakePendingCompression() : void{
 		PulseZones::init();
 		$session = (new \ReflectionClass(NetworkSession::class))->newInstanceWithoutConstructor();
