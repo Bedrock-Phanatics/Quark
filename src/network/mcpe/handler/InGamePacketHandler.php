@@ -291,9 +291,9 @@ class InGamePacketHandler extends PacketHandler{
 		}
 
 		$hasMoved = $this->lastPlayerAuthInputPosition === null || !$this->lastPlayerAuthInputPosition->equals($rawPos);
-		$newPos = $rawPos->subtract(0, 1.62, 0)->round(4);
+		$newPos = $hasMoved || $this->forceMoveSync ? $rawPos->subtract(0, 1.62, 0)->round(4) : null;
 
-		if($this->forceMoveSync){
+		if($newPos !== null && $this->forceMoveSync){
 			$curPos = $this->player->getLocation();
 
 			if($newPos->distanceSquared($curPos) > 1){  //Tolerate up to 1 block to avoid problems with client-sided physics when spawning in blocks
@@ -348,7 +348,7 @@ class InGamePacketHandler extends PacketHandler{
 			}
 		}
 
-		if($hasMoved){
+		if($newPos !== null && $hasMoved){
 			$this->lastPlayerAuthInputPosition = $rawPos;
 			//TODO: this packet has WAYYYYY more useful information that we're not using
 			$this->player->handleMovement($newPos);

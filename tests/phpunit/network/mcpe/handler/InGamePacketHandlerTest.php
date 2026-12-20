@@ -504,6 +504,22 @@ final class InGamePacketHandlerTest extends TestCase{
 		}
 	}
 
+	public function testRepeatedPositionStillChecksTeleportAndProcessesInput() : void{
+		$player = $this->player();
+		$player->method("getLocation")->willReturn(new Location(20, 0, 0, null, 0, 0));
+		$player->expects(self::exactly(2))->method("handleMovement");
+		$player->expects(self::once())->method("jump");
+		$handler = $this->handlerFor($player);
+		$old = new Vector3(0, 1.62, 0);
+		$handler->handlePlayerAuthInput(self::authInput(position: $old));
+		$handler->handlePlayerAuthInput(self::authInput([PlayerAuthInputFlags::START_JUMPING], $old));
+		$handler->forceMoveSync = true;
+		$handler->handlePlayerAuthInput(self::authInput(position: $old));
+		self::assertTrue($handler->forceMoveSync);
+		$handler->handlePlayerAuthInput(self::authInput(position: new Vector3(20, 1.62, 0)));
+		self::assertFalse($handler->forceMoveSync);
+	}
+
 	public function testRejectsNonFiniteMovement() : void{
 		$player = $this->player();
 		$player->expects(self::never())->method("handleMovement");
