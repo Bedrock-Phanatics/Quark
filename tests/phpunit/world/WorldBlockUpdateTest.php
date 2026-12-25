@@ -39,10 +39,14 @@ use quark\item\VanillaItems;
 use quark\math\AxisAlignedBB;
 use quark\math\Vector3;
 use quark\network\mcpe\convert\TypeConverter;
+use quark\network\mcpe\NetworkSession;
+use quark\network\mcpe\PacketBroadcaster;
 use quark\player\Player;
+use quark\Server;
 use quark\world\format\Chunk;
 use quark\world\format\SubChunk;
 use quark\world\redstone\RedstoneHarness;
+use quark\world\sound\EntityAttackSound;
 use function array_map;
 use function count;
 use function spl_object_id;
@@ -62,6 +66,24 @@ final class WorldBlockUpdateTest extends TestCase{
 				$this->playerChunkListeners[$index][spl_object_id($viewer)] = $viewer;
 			}
 		})->call($this->world, $this->viewer);
+	}
+
+	public function testHitSoundReachesSessionBeforeCombatFlush() : void{
+		$enabled = new \ReflectionProperty(Server::class, "lowLatencyCombatFeedbackEnabled");
+		$enabled->setValue($this->world->getServer(), true);
+		$broadcaster = $this->createMock(PacketBroadcaster::class);
+		$session = $this->createMock(NetworkSession::class);
+		$session->method("getBroadcaster")->willReturn($broadcaster);
+		$this->viewer->method("isConnected")->willReturn(true);
+		$this->viewer->method("getNetworkSession")->willReturn($session);
+		$broadcaster->expects(self::once())->method("broadcastPackets")->with([spl_object_id($session) => $session], self::countOf(1));
+
+		$this->world->addSound(Vector3::zero(), new EntityAttackSound());
+		self::assertSame([], (fn() : array => $this->packetBuffersByChunk)->call($this->world));
+
+		$enabled->setValue($this->world->getServer(), false);
+		$this->world->addSound(Vector3::zero(), new EntityAttackSound());
+		self::assertCount(1, (fn() : array => $this->packetBuffersByChunk[World::chunkHash(0, 0)])->call($this->world));
 	}
 
 	public function testChunkBlockHashDecodesToLocalCoordinates() : void{

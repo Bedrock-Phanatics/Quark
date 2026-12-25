@@ -137,6 +137,7 @@ use quark\world\metadata\WorldMetadata;
 use quark\world\particle\BlockBreakParticle;
 use quark\world\particle\Particle;
 use quark\world\sound\BlockPlaceSound;
+use quark\world\sound\EntityAttackSound;
 use quark\world\sound\Sound;
 use quark\world\utils\SubChunkExplorer;
 use quark\YmlServerProperties;
@@ -975,12 +976,15 @@ class World implements ChunkManager{
 
 		$pk = $sound->encode($pos);
 		if(count($pk) > 0){
-			if($players === $this->getViewersForPosition($pos)){
+			if($players !== $this->getViewersForPosition($pos)){
+				NetworkBroadcastUtils::broadcastPackets($this->filterViewersForPosition($pos, $players), $pk);
+			}elseif($sound instanceof EntityAttackSound && $this->server->isLowLatencyCombatFeedbackEnabled()){
+				// Queue the sound before attackEntity() flushes the combatants' sessions.
+				NetworkBroadcastUtils::broadcastPackets($players, $pk);
+			}else{
 				foreach($pk as $e){
 					$this->broadcastPacketToViewers($pos, $e);
 				}
-			}else{
-				NetworkBroadcastUtils::broadcastPackets($this->filterViewersForPosition($pos, $players), $pk);
 			}
 		}
 	}
