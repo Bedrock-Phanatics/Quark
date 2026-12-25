@@ -182,7 +182,7 @@ final class InGamePacketHandlerTest extends TestCase{
 	 */
 	private function player() : Player{
 		$player = $this->createMock(Player::class);
-		$player->method("selectHotbarSlot")->with(0)->willReturn(true);
+		$player->method("selectHotbarSlot")->willReturnMap([[0, true], [1, false]]);
 		new \ReflectionProperty(Entity::class, "closed")->setValue($player, true);
 		new \ReflectionProperty(Player::class, "logger")->setValue($player, new \PrefixedLogger($this->createMock(\Logger::class), "test"));
 		return $player;
@@ -320,11 +320,11 @@ final class InGamePacketHandlerTest extends TestCase{
 		}
 	}
 
-	private static function blockClick(int $actionType = UseItemTransactionData::ACTION_CLICK_BLOCK) : UseItemTransactionData{
+	private static function blockClick(int $actionType = UseItemTransactionData::ACTION_CLICK_BLOCK, int $slot = 0) : UseItemTransactionData{
 		$zero = new Vector3(0, 0, 0);
 		return UseItemTransactionData::new(
 			[], $actionType, TriggerType::PLAYER_INPUT,
-			new BlockPosition(1, 2, 3), Facing::UP, 0, HandSlot::MAINHAND, ItemStackWrapper::legacy(ItemStack::null()), $zero, $zero, 0, PredictedResult::FAILURE, 0
+			new BlockPosition(1, 2, 3), Facing::UP, $slot, HandSlot::MAINHAND, ItemStackWrapper::legacy(ItemStack::null()), $zero, $zero, 0, PredictedResult::FAILURE, 0
 		);
 	}
 
@@ -339,6 +339,14 @@ final class InGamePacketHandlerTest extends TestCase{
 			$state->requestId = $id;
 		});
 		return $inventoryManager;
+	}
+
+	public function testRejectedSlotDoesNotSuppressValidBlockClick() : void{
+		$player = $this->player();
+		$player->expects(self::once())->method("interactBlock");
+		$handler = $this->handlerFor($player);
+		self::assertTrue($handler->handleInventoryTransaction(InventoryTransactionPacket::create(0, null, self::blockClick(slot: 1))));
+		self::assertTrue($handler->handleInventoryTransaction(InventoryTransactionPacket::create(0, null, self::blockClick())));
 	}
 
 	public function testSpamClickTransactionsClearTheirPredictions() : void{

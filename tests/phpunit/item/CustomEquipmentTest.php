@@ -10,6 +10,7 @@ use pocketmine\network\mcpe\protocol\InventoryTransactionPacket;
 use pocketmine\network\mcpe\protocol\types\inventory\HandSlot;
 use pocketmine\network\mcpe\protocol\types\inventory\ItemStack;
 use pocketmine\network\mcpe\protocol\types\inventory\ItemStackWrapper;
+use pocketmine\network\mcpe\protocol\types\inventory\ReleaseItemTransactionData;
 use pocketmine\network\mcpe\protocol\types\inventory\UseItemOnEntityTransactionData;
 use quark\block\BlockIdentifier;
 use quark\block\BlockTypeIds;
@@ -118,6 +119,16 @@ final class CustomEquipmentTest extends TestCase{
 	public function testHitboxDoesNotExtendInteractionRange() : void{
 		$this->victim->setTestDistance(8.1);
 		self::assertFalse($this->attacker->attackEntity($this->victim));
+	}
+
+	public function testRejectedReleaseEndsItemUse() : void{
+		$this->attacker->setUsingItem(true);
+		$handler = new InGamePacketHandler($this->attacker, $this->createMock(NetworkSession::class), $this->createMock(InventoryManager::class));
+		$data = ReleaseItemTransactionData::new(
+			[], ReleaseItemTransactionData::ACTION_RELEASE, 9, ItemStackWrapper::legacy(ItemStack::null()), Vector3::zero(), HandSlot::MAINHAND
+		);
+		self::assertTrue($handler->handleInventoryTransaction(InventoryTransactionPacket::create(0, null, $data)));
+		self::assertFalse($this->attacker->isUsingItem());
 	}
 
 	public function testRejectedSlotDoesNotAttackWithPreviousWeapon() : void{
