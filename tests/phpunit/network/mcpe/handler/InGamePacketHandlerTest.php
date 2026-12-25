@@ -182,6 +182,7 @@ final class InGamePacketHandlerTest extends TestCase{
 	 */
 	private function player() : Player{
 		$player = $this->createMock(Player::class);
+		$player->method("selectHotbarSlot")->with(0)->willReturn(true);
 		new \ReflectionProperty(Entity::class, "closed")->setValue($player, true);
 		new \ReflectionProperty(Player::class, "logger")->setValue($player, new \PrefixedLogger($this->createMock(\Logger::class), "test"));
 		return $player;

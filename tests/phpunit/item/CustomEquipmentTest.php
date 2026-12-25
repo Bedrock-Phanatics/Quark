@@ -6,6 +6,11 @@ namespace quark\item;
 
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
+use pocketmine\network\mcpe\protocol\InventoryTransactionPacket;
+use pocketmine\network\mcpe\protocol\types\inventory\HandSlot;
+use pocketmine\network\mcpe\protocol\types\inventory\ItemStack;
+use pocketmine\network\mcpe\protocol\types\inventory\ItemStackWrapper;
+use pocketmine\network\mcpe\protocol\types\inventory\UseItemOnEntityTransactionData;
 use quark\block\BlockIdentifier;
 use quark\block\BlockTypeIds;
 use quark\block\custom\UnknownCustomBlock;
@@ -40,6 +45,9 @@ use quark\item\enchantment\VanillaEnchantments;
 use quark\math\AxisAlignedBB;
 use quark\math\RayTraceResult;
 use quark\math\Vector3;
+use quark\network\mcpe\handler\InGamePacketHandler;
+use quark\network\mcpe\InventoryManager;
+use quark\network\mcpe\NetworkSession;
 use quark\player\GameMode;
 use quark\player\Player;
 use quark\player\PlayerInventoryType;
@@ -94,6 +102,37 @@ final class CustomEquipmentTest extends TestCase{
 
 	private function helmet() : Armor{
 		return new Armor(new ItemIdentifier(ItemTypeIds::newId()), "Ruby Helmet", new ArmorTypeInfo(3, 100, ArmorInventory::SLOT_HEAD, material: VanillaArmorMaterials::DIAMOND()), [ItemEnchantmentTags::HELMET]);
+	}
+
+	public function testCloseUpwardHitCanReachTheTopOfTheTarget() : void{
+		$this->victim->setTestDistance(0.4);
+		$this->attacker->aim(0, -50);
+		self::assertTrue($this->attacker->attackEntity($this->victim));
+	}
+
+	public function testAttackBehindPlayerIsRejected() : void{
+		$this->attacker->aim(180, 0);
+		self::assertFalse($this->attacker->attackEntity($this->victim));
+	}
+
+	public function testHitboxDoesNotExtendInteractionRange() : void{
+		$this->victim->setTestDistance(8.1);
+		self::assertFalse($this->attacker->attackEntity($this->victim));
+	}
+
+	public function testRejectedSlotDoesNotAttackWithPreviousWeapon() : void{
+		$this->attacker->getInventory()->setItem(0, $this->sword());
+		$this->world->method("getEntity")->willReturn($this->victim);
+		$manager = $this->createMock(InventoryManager::class);
+		$manager->expects(self::once())->method("syncSelectedHotbarSlot");
+		$handler = new InGamePacketHandler($this->attacker, $this->createMock(NetworkSession::class), $manager);
+		$data = UseItemOnEntityTransactionData::new(
+			[], 2, UseItemOnEntityTransactionData::ACTION_ATTACK, 9, HandSlot::MAINHAND,
+			ItemStackWrapper::legacy(ItemStack::null()), Vector3::zero(), Vector3::zero()
+		);
+		$health = $this->victim->getHealth();
+		self::assertTrue($handler->handleInventoryTransaction(InventoryTransactionPacket::create(0, null, $data)));
+		self::assertSame($health, $this->victim->getHealth());
 	}
 
 	public function testAttackRunsOnceAndConsumesDurabilityOnce() : void{
@@ -363,7 +402,7 @@ final class EquipmentTestPlayer extends Player{
 		$this->gamemode = GameMode::SURVIVAL;
 		$this->networkSession = null;
 		$this->location = new Location(0, 64, 0, $world, 0, 0);
-		$this->size = new EntitySizeInfo(1.8, 0.6);
+		$this->size = $this->getInitialSizeInfo();
 		$this->attributeMap = new AttributeMap();
 		$this->addAttributes();
 		$this->effectManager = new EffectManager($this);
@@ -376,7 +415,10 @@ final class EquipmentTestPlayer extends Player{
 
 	public function makeCreative() : void{ $this->gamemode = GameMode::CREATIVE; }
 
-	public function canInteract(Vector3 $pos, float $maxDistance, float $maxDiff = M_SQRT3 / 2) : bool{ return true; }
+	public function aim(float $yaw, float $pitch) : void{
+		$this->location->yaw = $yaw;
+		$this->location->pitch = $pitch;
+	}
 
 	public function isUnderwater() : bool{ return false; }
 
@@ -395,6 +437,7 @@ final class EquipmentTestVictim extends Living{
 		$this->motion = Vector3::zero();
 		$this->location = new Location(0, 64, 1, $world, 0, 0);
 		$this->size = new EntitySizeInfo(1.8, 0.6);
+		$this->recalculateBoundingBox();
 		$this->attributeMap = new AttributeMap();
 		$this->addAttributes();
 		$this->effectManager = new EffectManager($this);
@@ -402,6 +445,11 @@ final class EquipmentTestVictim extends Living{
 	}
 
 	public function getName() : string{ return "Victim"; }
+
+	public function setTestDistance(float $distance) : void{
+		$this->location->z = $distance;
+		$this->recalculateBoundingBox();
+	}
 
 	public function resetAttackState() : void{
 		$this->attackTime = 0;

@@ -585,8 +585,6 @@ class InGamePacketHandler extends PacketHandler{
 	}
 
 	private function handleUseItemTransaction(UseItemTransactionData $data) : bool{
-		$this->player->selectHotbarSlot($data->getHotbarSlot());
-
 		switch($data->getActionType()){
 			case UseItemTransactionData::ACTION_CLICK_BLOCK:
 				//TODO: start hack for client spam bug
@@ -611,7 +609,9 @@ class InGamePacketHandler extends PacketHandler{
 
 				$blockPos = $data->getBlockPosition();
 				$vBlockPos = new Vector3($blockPos->getX(), $blockPos->getY(), $blockPos->getZ());
-				$this->player->interactBlock($vBlockPos, $data->getFace(), $clickPos);
+				if($this->selectHotbarSlot($data->getHotbarSlot())){
+					$this->player->interactBlock($vBlockPos, $data->getFace(), $clickPos);
+				}
 				if($data->getClientInteractPrediction() === PredictedResult::SUCCESS){
 					//If the item has an associated blockstate ID, this means it will only place one block.
 					//We can avoid syncing the adjacent blocks of the place position in this case, since that's only
@@ -628,6 +628,9 @@ class InGamePacketHandler extends PacketHandler{
 				}
 				return true;
 			case UseItemTransactionData::ACTION_CLICK_AIR:
+				if(!$this->selectHotbarSlot($data->getHotbarSlot())){
+					return true;
+				}
 				if($this->player->isUsingItem()){
 					if(!$this->player->consumeHeldItem()){
 						$hungerAttr = $this->player->getAttributeMap()->get(Attribute::HUNGER) ?? throw new AssumptionFailedError();
@@ -709,7 +712,9 @@ class InGamePacketHandler extends PacketHandler{
 		}
 
 		self::validateClickPosition($data->getClickPosition());
-		$this->player->selectHotbarSlot($data->getHotbarSlot());
+		if(!$this->selectHotbarSlot($data->getHotbarSlot())){
+			return true;
+		}
 
 		switch($data->getActionType()){
 			case UseItemOnEntityTransactionData::ACTION_INTERACT:
@@ -724,7 +729,9 @@ class InGamePacketHandler extends PacketHandler{
 	}
 
 	private function handleReleaseItemTransaction(ReleaseItemTransactionData $data) : bool{
-		$this->player->selectHotbarSlot($data->getHotbarSlot());
+		if(!$this->selectHotbarSlot($data->getHotbarSlot())){
+			return true;
+		}
 
 		if($data->getActionType() === ReleaseItemTransactionData::ACTION_RELEASE){
 			$this->player->releaseHeldItem();
@@ -828,15 +835,21 @@ class InGamePacketHandler extends PacketHandler{
 		}
 	}
 
+	private function selectHotbarSlot(int $slot) : bool{
+		$this->inventoryManager->onClientSelectHotbarSlot($slot);
+		if(!$this->player->selectHotbarSlot($slot)){
+			$this->inventoryManager->syncSelectedHotbarSlot();
+			return false;
+		}
+		return true;
+	}
+
 	public function handleMobEquipment(MobEquipmentPacket $packet) : bool{
 		if($packet->windowId === ContainerIds::OFFHAND){
 			return true; //this happens when we put an item into the offhand
 		}
 		if($packet->windowId === ContainerIds::INVENTORY){
-			$this->inventoryManager->onClientSelectHotbarSlot($packet->hotbarSlot);
-			if(!$this->player->selectHotbarSlot($packet->hotbarSlot)){
-				$this->inventoryManager->syncSelectedHotbarSlot();
-			}
+			$this->selectHotbarSlot($packet->hotbarSlot);
 			return true;
 		}
 		return false;

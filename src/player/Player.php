@@ -2335,6 +2335,23 @@ class Player extends Human implements CommandSender, ChunkListener, IPlayer, Nev
 		return false;
 	}
 
+	private function canInteractWithEntity(Entity $entity) : bool{
+		$feet = $entity->getLocation();
+		$reach = self::MAX_REACH_DISTANCE_ENTITY_INTERACTION;
+		if($this->canInteract($feet, $reach)){
+			return true;
+		}
+
+		// At close range the feet can be behind the eye plane even when looking straight at the hitbox.
+		$eye = $this->getEyePos();
+		if($eye->distanceSquared($feet) > $reach ** 2){
+			return false;
+		}
+		$end = $eye->addVector($this->getDirectionVector()->multiply($reach));
+		$hit = $entity->getBoundingBox()->calculateIntercept($eye, $end);
+		return $hit !== null && $this->canInteract($hit->hitVector, $reach);
+	}
+
 	/**
 	 * Attacks the given entity with the currently-held item.
 	 * TODO: move this up the class hierarchy
@@ -2354,7 +2371,7 @@ class Player extends Human implements CommandSender, ChunkListener, IPlayer, Nev
 		$oldItem = clone $heldItem;
 
 		$ev = new EntityDamageByEntityEvent($this, $entity, EntityDamageEvent::CAUSE_ENTITY_ATTACK, $heldItem->getAttackPoints());
-		if(!$this->canInteract($entity->getLocation(), self::MAX_REACH_DISTANCE_ENTITY_INTERACTION)){
+		if(!$this->canInteractWithEntity($entity)){
 			$this->logger->debug("Cancelled attack of entity " . $entity->getId() . " due to not currently being interactable");
 			$ev->cancel();
 		}elseif($this->isSpectator() || ($entity instanceof Player && !$this->server->getConfigGroup()->getConfigBool(ServerProperties::PVP))){
@@ -2445,7 +2462,7 @@ class Player extends Human implements CommandSender, ChunkListener, IPlayer, Nev
 	public function interactEntity(Entity $entity, Vector3 $clickPos) : bool{
 		$ev = new PlayerEntityInteractEvent($this, $entity, $clickPos);
 
-		if(!$this->canInteract($entity->getLocation(), self::MAX_REACH_DISTANCE_ENTITY_INTERACTION)){
+		if(!$this->canInteractWithEntity($entity)){
 			$this->logger->debug("Cancelled interaction with entity " . $entity->getId() . " due to not currently being interactable");
 			$ev->cancel();
 		}
