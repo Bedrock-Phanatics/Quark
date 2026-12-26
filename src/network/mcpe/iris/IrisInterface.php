@@ -48,7 +48,7 @@ final class IrisInterface implements NetworkInterface{
 	private array $sessions = [];
 	/** @var array<int, array<int, int>> receipt IDs by Iris sequence */
 	private array $receipts = [];
-	/** @var array<int, \SplQueue<array{string, ?int}>> */
+	/** @var array<int, \SplQueue<array{string, ?int, bool}>> */
 	private array $deferred = [];
 	/** @var array<int, int> */
 	private array $deadlines = [];
@@ -143,11 +143,6 @@ final class IrisInterface implements NetworkInterface{
 						break;
 					case 2:
 						$this->receive($id, $event[2]);
-						// Flush both sides of a hit together before handling unrelated input.
-						if($this->flushPending && $this->running){
-							$this->flushPending = false;
-							$this->listener->flush();
-						}
 						break;
 					case 3:
 						$this->forget($id);
@@ -155,6 +150,11 @@ final class IrisInterface implements NetworkInterface{
 					case 4:
 						$this->resume($id);
 						break;
+				}
+				// Group immediate writes from the same input or writable event.
+				if($this->flushPending && $this->running){
+					$this->flushPending = false;
+					$this->listener->flush();
 				}
 			}
 			foreach($this->receipts as $id => $pending){
@@ -244,12 +244,8 @@ final class IrisInterface implements NetworkInterface{
 		if(!isset($this->sessions[$id])){
 			return;
 		}
-		if(!isset($this->deferred[$id]) && $this->write($id, $payload, $receipt)){
-			if($this->dispatching){
-				if($immediate){
-					$this->flushPending = true;
-				}
-			}elseif($this->running){
+		if(!isset($this->deferred[$id]) && $this->write($id, $payload, $receipt, $immediate)){
+			if(!$this->dispatching && $this->running){
 				if($immediate || $this->events >= self::EVENTS_PER_TICK){
 					$this->listener->flush();
 				}elseif(!$this->flushPending){
@@ -260,10 +256,10 @@ final class IrisInterface implements NetworkInterface{
 			}
 			return;
 		}
-		$this->defer($id, $payload, $receipt);
+		$this->defer($id, $payload, $receipt, $immediate);
 	}
 
-	private function defer(int $id, string $payload, ?int $receipt) : void{
+	private function defer(int $id, string $payload, ?int $receipt, bool $immediate) : void{
 		$size = strlen($payload) + 256;
 		$total = ($this->sessionBytes[$id] ?? 0) + $size;
 		if($total > self::MAX_SESSION_BYTES || $this->deferredBytes + $size > self::MAX_DEFERRED_BYTES ||
@@ -276,13 +272,13 @@ final class IrisInterface implements NetworkInterface{
 			$this->deadlines[$id] = (int) hrtime(true) + self::TIMEOUT_NS;
 			$this->sessions[$id]->setTransportBackpressured(true);
 		}
-		$this->deferred[$id]->enqueue([$payload, $receipt]);
+		$this->deferred[$id]->enqueue([$payload, $receipt, $immediate]);
 		$this->sessionBytes[$id] = $total;
 		$this->deferredBytes += $size;
 	}
 
 	/** Only WOULD_BLOCK leaves a batch eligible for retry. */
-	private function write(int $id, string $payload, ?int $receipt) : bool{
+	private function write(int $id, string $payload, ?int $receipt, bool $immediate) : bool{
 		try{
 			$sequence = $this->listener->send($id, $payload);
 		}catch(\Exception $e){
@@ -291,6 +287,9 @@ final class IrisInterface implements NetworkInterface{
 			}
 			$this->abort($id);
 			return true;
+		}
+		if($immediate && $this->dispatching){
+			$this->flushPending = true;
 		}
 		if($receipt !== null && isset($this->sessions[$id])){
 			$this->receipts[$id][$sequence] = $receipt;
@@ -307,8 +306,8 @@ final class IrisInterface implements NetworkInterface{
 			return;
 		}
 		while(!$queue->isEmpty()){
-			[$payload, $receipt] = $queue->bottom();
-			if(!$this->write($id, $payload, $receipt) || !isset($this->deferred[$id])){
+			[$payload, $receipt, $immediate] = $queue->bottom();
+			if(!$this->write($id, $payload, $receipt, $immediate) || !isset($this->deferred[$id])){
 				return;
 			}
 			$queue->dequeue();

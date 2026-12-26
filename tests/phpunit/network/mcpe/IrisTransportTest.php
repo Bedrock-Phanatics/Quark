@@ -139,16 +139,16 @@ final class IrisTransportTest extends TestCase{
 			$sessions[$id] = $session;
 		}
 		(new \ReflectionProperty(IrisInterface::class, "sessions"))->setValue($interface, $sessions);
-		(new \ReflectionMethod(IrisInterface::class, "defer"))->invoke($interface, 1, "chunk", 4);
+		(new \ReflectionMethod(IrisInterface::class, "defer"))->invoke($interface, 1, "chunk", 4, false);
 		$interface->send(1, "update", true, 5);
 		self::assertTrue($sessions[1]->hasPendingPacketBatches());
 		self::assertFalse($sessions[2]->hasPendingPacketBatches());
 
 		// Simulate the last two successful writes before the writable event finishes.
-		/** @var array<int, \SplQueue<array{string, ?int}>> $queues */
+		/** @var array<int, \SplQueue<array{string, ?int, bool}>> $queues */
 		$queues = (new \ReflectionProperty(IrisInterface::class, "deferred"))->getValue($interface);
-		self::assertSame(["chunk", 4], $queues[1]->dequeue());
-		self::assertSame(["update", 5], $queues[1]->dequeue());
+		self::assertSame(["chunk", 4, false], $queues[1]->dequeue());
+		self::assertSame(["update", 5, true], $queues[1]->dequeue());
 		(new \ReflectionMethod(IrisInterface::class, "resume"))->invoke($interface, 1);
 		self::assertFalse($sessions[1]->hasPendingPacketBatches());
 	}
@@ -203,7 +203,9 @@ final class IrisTransportTest extends TestCase{
 		self::assertSame(["later"], $buffer->getValue($session));
 	}
 
-	public function testImmediateFeedbackLeavesBeforeTheNextIrisEvent() : void{
+	#[TestWith([false])]
+	#[TestWith([true])]
+	public function testImmediateFeedbackLeavesBeforeTheNextIrisEvent(bool $deferred) : void{
 		if(!\extension_loaded("iris") || PHP_OS_FAMILY !== "Linux"){
 			self::markTestSkipped("Requires ext-iris");
 		}
@@ -223,11 +225,18 @@ final class IrisTransportTest extends TestCase{
 			\stream_set_blocking($peer, false);
 			$interface = (new \ReflectionClass(IrisInterface::class))->newInstanceWithoutConstructor();
 			$session = $this->createMock(NetworkSession::class);
-			$session->expects(self::exactly(2))->method("handleEncoded")->willReturnCallback(static function(string $input) use ($interface, $id, $peer, $preface) : void{
+			$session->expects(self::exactly(2))->method("handleEncoded")->willReturnCallback(static function(string $input) use ($interface, $id, $peer, $preface, $deferred) : void{
 				if($input === "a"){
-					$interface->send($id, "chunk", false, null);
+					if($deferred){
+						(new \ReflectionMethod(IrisInterface::class, "defer"))->invoke($interface, $id, "chunk", null, false);
+					}else{
+						$interface->send($id, "chunk", false, null);
+					}
 					$interface->send($id, "attack", true, null);
 					$interface->send($id, "motion", true, null);
+					if($deferred){
+						(new \ReflectionMethod(IrisInterface::class, "resume"))->invoke($interface, $id);
+					}
 				}else{
 					$expected = $preface . \pack("N", 5) . "chunk" . \pack("N", 6) . "attack" . \pack("N", 6) . "motion";
 					self::assertSame($expected, \stream_get_contents($peer, \strlen($expected)));
