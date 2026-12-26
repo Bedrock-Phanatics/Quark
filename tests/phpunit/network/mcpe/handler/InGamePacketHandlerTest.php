@@ -182,7 +182,7 @@ final class InGamePacketHandlerTest extends TestCase{
 	 */
 	private function player() : Player{
 		$player = $this->createMock(Player::class);
-		$player->method("selectHotbarSlot")->willReturnMap([[0, true], [1, false]]);
+		$player->method("selectHotbarSlot")->willReturnMap([[0, true], [1, false], [2, true]]);
 		new \ReflectionProperty(Entity::class, "closed")->setValue($player, true);
 		new \ReflectionProperty(Player::class, "logger")->setValue($player, new \PrefixedLogger($this->createMock(\Logger::class), "test"));
 		return $player;
@@ -347,6 +347,16 @@ final class InGamePacketHandlerTest extends TestCase{
 		$handler = $this->handlerFor($player);
 		self::assertTrue($handler->handleInventoryTransaction(InventoryTransactionPacket::create(0, null, self::blockClick(slot: 1))));
 		self::assertTrue($handler->handleInventoryTransaction(InventoryTransactionPacket::create(0, null, self::blockClick())));
+	}
+
+	public function testSwitchingSlotsResetsBlockClickFilter() : void{
+		$player = $this->player();
+		$player->expects(self::exactly(2))->method("interactBlock");
+		$handler = $this->handlerFor($player);
+		$click = InventoryTransactionPacket::create(0, null, self::blockClick());
+		self::assertTrue($handler->handleInventoryTransaction($click));
+		self::assertTrue($handler->handleInventoryTransaction(InventoryTransactionPacket::create(0, null, self::blockClick(UseItemTransactionData::ACTION_CLICK_AIR, 2))));
+		self::assertTrue($handler->handleInventoryTransaction($click));
 	}
 
 	public function testSpamClickTransactionsClearTheirPredictions() : void{

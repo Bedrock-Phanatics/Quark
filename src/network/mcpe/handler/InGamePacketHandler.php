@@ -847,6 +847,9 @@ class InGamePacketHandler extends PacketHandler{
 			$this->inventoryManager->syncSelectedHotbarSlot();
 			return false;
 		}
+		if($this->lastRightClickData !== null && $this->lastRightClickData->getHotbarSlot() !== $slot){
+			$this->lastRightClickData = null;
+		}
 		return true;
 	}
 
