@@ -325,6 +325,17 @@ final class CustomEquipmentTest extends TestCase{
 		self::assertSame(1, $changes);
 	}
 
+	public function testProtectedModifierOnlyAffectsProtectedDamage() : void{
+		$event = new EntityDamageEvent($this->victim, EntityDamageEvent::CAUSE_ENTITY_ATTACK, 10);
+		$event->setModifier(-8, EntityDamageEvent::MODIFIER_ARMOR);
+		$event->addProtectedDamage(3);
+		$event->setModifier(2, EntityDamageEvent::MODIFIER_PROTECTED_DAMAGE);
+		self::assertSame(2.0, $event->getFinalDamageWithoutProtected());
+		self::assertSame(7.0, $event->getFinalDamage());
+		$event->setModifier(-5, EntityDamageEvent::MODIFIER_PROTECTED_DAMAGE);
+		self::assertSame(2.0, $event->getFinalDamage());
+	}
+
 	public function testPvpCooldownDoesNotPlayAnotherImpact() : void{
 		$target = new \ReflectionClass(EquipmentTestPlayer::class)->newInstanceWithoutConstructor();
 		$target->initialize($this->world->getServer(), $this->world, $this->createMock(\Logger::class));

@@ -158,6 +158,7 @@ class EntityDamageEvent extends EntityEvent implements Cancellable{
 
 		$finalProtectedDamage = $this->protectedDamage;
 		if(isset($this->modifiers[self::MODIFIER_PROTECTED_DAMAGE])){
+			$normalDamage -= $this->modifiers[self::MODIFIER_PROTECTED_DAMAGE];
 			$finalProtectedDamage += $this->modifiers[self::MODIFIER_PROTECTED_DAMAGE];
 		}
 
