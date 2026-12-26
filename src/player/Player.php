@@ -2402,6 +2402,9 @@ class Player extends Human implements CommandSender, ChunkListener, IPlayer, Nev
 		$entity->attack($ev);
 		$this->broadcastAnimation(new ArmSwingAnimation($this), $this->getViewers());
 
+		if($ev->isCancelled() && $entity instanceof Player && $ev->getModifier(EntityDamageEvent::MODIFIER_PREVIOUS_DAMAGE_COOLDOWN) < 0){
+			return false;
+		}
 		$soundPos = $entity->getPosition()->add(0, $entity->size->getHeight() / 2, 0);
 		if($ev->isCancelled()){
 			$this->getWorld()->addSound($soundPos, new EntityAttackNoDamageSound());

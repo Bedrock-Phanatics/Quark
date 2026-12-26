@@ -56,7 +56,10 @@ use quark\player\PlayerInventoryWindow;
 use quark\plugin\Plugin;
 use quark\pulse\Pulse;
 use quark\Server;
+use quark\ServerConfigGroup;
+use quark\utils\Config;
 use quark\world\Position;
+use quark\world\sound\EntityAttackNoDamageSound;
 use quark\world\sound\Sound;
 use quark\world\World;
 use quark\world\WorldManager;
@@ -71,6 +74,9 @@ final class CustomEquipmentTest extends TestCase{
 
 	protected function setUp() : void{
 		$server = $this->createMock(Server::class);
+		$config = $this->createStub(Config::class);
+		$config->method("getNested")->willReturn(true);
+		$server->method("getConfigGroup")->willReturn(new ServerConfigGroup($config));
 		$this->world = $this->createMock(World::class);
 		$this->world->method("isLoaded")->willReturn(true);
 		$this->world->method("getServer")->willReturn($server);
@@ -239,6 +245,7 @@ final class CustomEquipmentTest extends TestCase{
 	}
 
 	public function testCancelledAttackPreservesBothInventoriesAndHealth() : void{
+		$this->world->expects(self::once())->method("addSound")->with(self::anything(), self::isInstanceOf(EntityAttackNoDamageSound::class));
 		$sword = $this->sword();
 		$armor = $this->helmet();
 		$this->attacker->setMainHandItem($sword);
@@ -316,6 +323,15 @@ final class CustomEquipmentTest extends TestCase{
 		self::assertLessThan(0.0, $event->getModifier(EntityDamageEvent::MODIFIER_ARMOR_ENCHANTMENTS));
 		self::assertTrue($this->victim->getArmorInventory()->getHelmet()->isNull());
 		self::assertSame(1, $changes);
+	}
+
+	public function testPvpCooldownDoesNotPlayAnotherImpact() : void{
+		$target = new \ReflectionClass(EquipmentTestPlayer::class)->newInstanceWithoutConstructor();
+		$target->initialize($this->world->getServer(), $this->world, $this->createMock(\Logger::class));
+		$target->startHitCooldown();
+		$this->world->expects(self::never())->method("addSound");
+		self::assertFalse($this->attacker->attackEntity($target));
+		self::assertSame(20.0, $target->getHealth());
 	}
 
 	public function testDamageCooldownRejectsRepeatedHitWithoutDurabilityCost() : void{
@@ -418,6 +434,7 @@ final class EquipmentTestPlayer extends Player{
 		$this->addAttributes();
 		$this->effectManager = new EffectManager($this);
 		$this->inventory = new SimpleInventory(36);
+		$this->offHandInventory = new SimpleInventory(1);
 		$this->hotbar = new Hotbar();
 		$this->armorInventory = new ArmorInventory();
 		$this->hungerManager = new HungerManager($this);
@@ -425,6 +442,13 @@ final class EquipmentTestPlayer extends Player{
 	}
 
 	public function makeCreative() : void{ $this->gamemode = GameMode::CREATIVE; }
+
+	public function startHitCooldown() : void{
+		$this->id = 2;
+		$this->location->z = 2;
+		$this->attackTime = 9;
+		$this->setLastDamageCause(new EntityDamageEvent($this, EntityDamageEvent::CAUSE_ENTITY_ATTACK, 5));
+	}
 
 	public function aim(float $yaw, float $pitch) : void{
 		$this->location->yaw = $yaw;
