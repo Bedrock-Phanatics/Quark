@@ -203,6 +203,51 @@ final class IrisTransportTest extends TestCase{
 		self::assertSame(["later"], $buffer->getValue($session));
 	}
 
+	public function testImmediateFeedbackLeavesBeforeTheNextIrisEvent() : void{
+		if(!\extension_loaded("iris") || PHP_OS_FAMILY !== "Linux"){
+			self::markTestSkipped("Requires ext-iris");
+		}
+		$dir = \sys_get_temp_dir() . "/quark-" . \bin2hex(random_bytes(8));
+		self::assertTrue(\mkdir($dir, 0700));
+		try{
+			$path = $dir . "/socket";
+			$listener = new \Iris\Server($path, 0, 1);
+			$peer = \stream_socket_client("unix://" . $path);
+			self::assertIsResource($peer);
+			$preface = "IRIS\x01\x01\x00\x00" . \pack("N", 2 << 20);
+			\fwrite($peer, $preface . \pack("N", 1) . "a" . \pack("N", 1) . "b");
+			$listener->poll();
+			$open = $listener->next();
+			self::assertSame(1, $open[0]);
+			$id = $open[1];
+			\stream_set_blocking($peer, false);
+			$interface = (new \ReflectionClass(IrisInterface::class))->newInstanceWithoutConstructor();
+			$session = $this->createMock(NetworkSession::class);
+			$session->expects(self::exactly(2))->method("handleEncoded")->willReturnCallback(static function(string $input) use ($interface, $id, $peer, $preface) : void{
+				if($input === "a"){
+					$interface->send($id, "chunk", false, null);
+					$interface->send($id, "attack", true, null);
+					$interface->send($id, "motion", true, null);
+				}else{
+					$expected = $preface . \pack("N", 5) . "chunk" . \pack("N", 6) . "attack" . \pack("N", 6) . "motion";
+					self::assertSame($expected, \stream_get_contents($peer, \strlen($expected)));
+				}
+			});
+			(new \ReflectionProperty(IrisInterface::class, "listener"))->setValue($interface, $listener);
+			(new \ReflectionProperty(IrisInterface::class, "running"))->setValue($interface, true);
+			(new \ReflectionProperty(IrisInterface::class, "sessions"))->setValue($interface, [$id => $session]);
+			(new \ReflectionMethod(IrisInterface::class, "process"))->invoke($interface, true);
+		}finally{
+			if(isset($peer) && \is_resource($peer)){
+				\fclose($peer);
+			}
+			if(isset($listener)){
+				$listener->shutdown();
+			}
+			\quark\utils\Filesystem::recursiveUnlink($dir);
+		}
+	}
+
 	public function testImmediateBatchesCannotOvertakePendingCompression() : void{
 		PulseZones::init();
 		$session = (new \ReflectionClass(NetworkSession::class))->newInstanceWithoutConstructor();

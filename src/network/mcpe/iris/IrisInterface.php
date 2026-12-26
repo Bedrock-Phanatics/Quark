@@ -143,6 +143,11 @@ final class IrisInterface implements NetworkInterface{
 						break;
 					case 2:
 						$this->receive($id, $event[2]);
+						// Flush both sides of a hit together before handling unrelated input.
+						if($this->flushPending && $this->running){
+							$this->flushPending = false;
+							$this->listener->flush();
+						}
 						break;
 					case 3:
 						$this->forget($id);
@@ -174,6 +179,7 @@ final class IrisInterface implements NetworkInterface{
 			}
 		}finally{
 			$this->dispatching = false;
+			$this->flushPending = false;
 			if($this->running){
 				$this->listener->flush();
 				if($this->events < self::EVENTS_PER_TICK){
@@ -239,7 +245,11 @@ final class IrisInterface implements NetworkInterface{
 			return;
 		}
 		if(!isset($this->deferred[$id]) && $this->write($id, $payload, $receipt)){
-			if(!$this->dispatching && $this->running){
+			if($this->dispatching){
+				if($immediate){
+					$this->flushPending = true;
+				}
+			}elseif($this->running){
 				if($immediate || $this->events >= self::EVENTS_PER_TICK){
 					$this->listener->flush();
 				}elseif(!$this->flushPending){
