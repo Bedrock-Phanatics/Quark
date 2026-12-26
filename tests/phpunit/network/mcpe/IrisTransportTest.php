@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace quark\network\mcpe;
 
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use pmmp\encoding\ByteBufferReader;
 use pmmp\encoding\ByteBufferWriter;
@@ -152,7 +153,9 @@ final class IrisTransportTest extends TestCase{
 		self::assertFalse($sessions[1]->hasPendingPacketBatches());
 	}
 
-	public function testHitTradeFlushesVictimFeedbackAfterAttackingOnce() : void{
+	#[TestWith([true])]
+	#[TestWith([false])]
+	public function testHitTradeFlushesOncePerRole(bool $attackFirst) : void{
 		PulseZones::init();
 		$session = (new \ReflectionClass(NetworkSession::class))->newInstanceWithoutConstructor();
 		$sender = $this->createMock(PacketSender::class);
@@ -166,7 +169,9 @@ final class IrisTransportTest extends TestCase{
 		$session->flushLatencySensitiveOutput(true);
 		self::assertSame(["attack"], $buffer->getValue($session));
 		$enabled->setValue($session, true);
-		$session->flushLatencySensitiveOutput();
+		if($attackFirst){
+			$session->flushLatencySensitiveOutput();
+		}
 		$player = $this->createMock(Player::class);
 		(new \ReflectionProperty(Entity::class, "closed"))->setValue($player, true);
 		(new \ReflectionProperty(Player::class, "logger"))->setValue($player, new \PrefixedLogger($this->createMock(\Logger::class), "test"));
@@ -180,12 +185,18 @@ final class IrisTransportTest extends TestCase{
 		$broadcaster->expects(self::once())->method("syncAttributes")->willReturnCallback(static function() use ($session, $health) : void{
 			$health->setValue(16);
 			$session->flushLatencySensitiveOutput(true);
+			$session->flushLatencySensitiveOutput();
 		});
 		(new \ReflectionProperty(NetworkSession::class, "entityEventBroadcaster"))->setValue($session, $broadcaster);
 		$buffer->setValue($session, ["motion"]);
 		$session->flushLatencySensitiveOutput(true);
 		self::assertTrue($health->isDesynchronized());
 		self::assertSame([], $buffer->getValue($session));
+		if(!$attackFirst){
+			$buffer->setValue($session, ["counterattack"]);
+			$session->flushLatencySensitiveOutput();
+			self::assertSame([], $buffer->getValue($session));
+		}
 		$buffer->setValue($session, ["later"]);
 		$session->flushLatencySensitiveOutput(true);
 		$session->flushLatencySensitiveOutput();

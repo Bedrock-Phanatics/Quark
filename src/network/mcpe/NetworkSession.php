@@ -234,7 +234,8 @@ class NetworkSession{
 	private \SplQueue $compressedQueue;
 	private bool $transportBackpressured = false;
 	private bool $latencySensitiveFlushEnabled;
-	private bool $combatFlushed = false;
+	private bool $attackFeedbackFlushed = false;
+	private bool $syncingCombatAttributes = false;
 	private bool $victimFeedbackFlushed = false;
 	private bool $commandSyncPending = false;
 	/** @phpstan-var array<string, int> */
@@ -1264,26 +1265,33 @@ class NetworkSession{
 		yield [self::encodeRawBatch($group, true), true];
 	}
 
-	/** Taking a hit after attacking can flush once more in the same tick. */
+	/** One early batch per role per tick, in either hit order. */
 	public function flushLatencySensitiveOutput(bool $synchronizePlayerAttributes = false) : void{
-		if(!$this->latencySensitiveFlushEnabled || !$this->connected){
+		if(!$this->latencySensitiveFlushEnabled || !$this->connected || $this->syncingCombatAttributes){
 			return;
 		}
-		if($this->victimFeedbackFlushed || (!$synchronizePlayerAttributes && $this->combatFlushed)){
+		if($synchronizePlayerAttributes ? $this->victimFeedbackFlushed : $this->attackFeedbackFlushed){
 			return;
 		}
 
 		if($synchronizePlayerAttributes){
 			// Attribute send hooks can trigger another hit before this batch is queued.
-			$this->victimFeedbackFlushed = true;
-			$this->synchronizePlayerAttributes();
+			$this->syncingCombatAttributes = true;
+			try{
+				$this->synchronizePlayerAttributes();
+			}finally{
+				$this->syncingCombatAttributes = false;
+			}
 		}
 		if(!$this->connected || $this->sendBuffer === []){
-			$this->victimFeedbackFlushed = false;
 			return;
 		}
 
-		$this->combatFlushed = true;
+		if($synchronizePlayerAttributes){
+			$this->victimFeedbackFlushed = true;
+		}else{
+			$this->attackFeedbackFlushed = true;
+		}
 		$this->flushGamePacketQueue();
 	}
 
@@ -2359,7 +2367,7 @@ class NetworkSession{
 	}
 
 	public function tick() : void{
-		$this->combatFlushed = $this->victimFeedbackFlushed = false;
+		$this->attackFeedbackFlushed = $this->victimFeedbackFlushed = false;
 		if(!$this->isConnected()){
 			$this->dispose();
 			return;

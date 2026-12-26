@@ -34,7 +34,7 @@ Quark is built for servers where tick stability and responsive combat matter equ
 
 ### Faster combat feedback
 
-With `gameplay.combat-low-latency-feedback` enabled, Quark flushes hit feedback early once per player per tick. A player who attacks and then takes a hit in the same tick gets one additional flush so their knockback can go out immediately. At 20 TPS, this can save most of one 50 ms tick, depending on timing, server load, and network conditions.
+With `gameplay.combat-low-latency-feedback` enabled, Quark flushes feedback early once per player per tick for attacking and once for taking damage. This lets knockback and counterattack feedback go out in either order. At 20 TPS, this can save most of one 50 ms tick, depending on timing, server load, and network conditions.
 
 This improves how quickly hits feel visible to players; it does not reduce Minecraft's attack cooldown, alter hit registration rules, or guarantee a fixed millisecond improvement.
 
