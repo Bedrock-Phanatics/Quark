@@ -229,13 +229,13 @@ abstract class BaseInventory implements Inventory, SlotValidatedInventory{
 	}
 
 	private function internalAddItem(Item $newItem) : Item{
-		$emptySlots = [];
-
+		$size = $this->getSize();
 		$maxStackSize = min($this->getMaxStackSize(), $newItem->getMaxStackSize());
+		$firstEmpty = $maxStackSize === 1 ? 0 : null;
 
-		for($i = 0, $size = $this->getSize(); $i < $size; ++$i){
+		for($i = 0; $maxStackSize > 1 && $i < $size; ++$i){
 			if($this->isSlotEmpty($i)){
-				$emptySlots[] = $i;
+				$firstEmpty ??= $i;
 				continue;
 			}
 			$slotCount = $this->getMatchingItemCount($i, $newItem, true);
@@ -257,16 +257,18 @@ abstract class BaseInventory implements Inventory, SlotValidatedInventory{
 			}
 		}
 
-		if(count($emptySlots) > 0){
-			foreach($emptySlots as $slotIndex){
-				$amount = min($maxStackSize, $newItem->getCount());
-				$newItem->setCount($newItem->getCount() - $amount);
-				$slotItem = clone $newItem;
-				$slotItem->setCount($amount);
-				$this->setItem($slotIndex, $slotItem);
-				if($newItem->getCount() <= 0){
-					return $newItem;
-				}
+		// A previous setItem() may have triggered a listener that filled this slot.
+		for($i = $firstEmpty ?? $size; $i < $size; ++$i){
+			if(!$this->isSlotEmpty($i)){
+				continue;
+			}
+			$amount = min($maxStackSize, $newItem->getCount());
+			$newItem->setCount($newItem->getCount() - $amount);
+			$slotItem = clone $newItem;
+			$slotItem->setCount($amount);
+			$this->setItem($i, $slotItem);
+			if($newItem->getCount() <= 0){
+				return $newItem;
 			}
 		}
 

@@ -108,6 +108,34 @@ class BaseInventoryTest extends TestCase{
 		self::assertSame(100, $count);
 	}
 
+	public function testAddItemPreservesSlotFilledByListener() : void{
+		$inventory = new SimpleInventory(2);
+		$inventory->setItem(1, VanillaItems::APPLE()->setCount(63));
+		$inventory->getListeners()->add(CallbackInventoryListener::onAnyChange(static function() use ($inventory) : void{
+			if($inventory->isSlotEmpty(0)){
+				$inventory->setItem(0, VanillaItems::DIAMOND());
+			}
+		}));
+
+		$leftover = $inventory->addItem(VanillaItems::APPLE()->setCount(2));
+		self::assertTrue($inventory->getItem(0)->equalsExact(VanillaItems::DIAMOND()));
+		self::assertTrue($inventory->getItem(1)->equalsExact(VanillaItems::APPLE()->setCount(64)));
+		self::assertCount(1, $leftover);
+		self::assertTrue($leftover[0]->equalsExact(VanillaItems::APPLE()));
+	}
+
+	public function testSingleItemSlotsSkipOccupiedSlots() : void{
+		$inventory = new SimpleInventory(3);
+		$inventory->setMaxStackSize(1);
+		$inventory->setItem(1, VanillaItems::DIAMOND());
+		$leftover = $inventory->addItem(VanillaItems::APPLE()->setCount(3));
+		self::assertTrue($inventory->getItem(0)->equalsExact(VanillaItems::APPLE()));
+		self::assertTrue($inventory->getItem(1)->equalsExact(VanillaItems::DIAMOND()));
+		self::assertTrue($inventory->getItem(2)->equalsExact(VanillaItems::APPLE()));
+		self::assertCount(1, $leftover);
+		self::assertTrue($leftover[0]->equalsExact(VanillaItems::APPLE()));
+	}
+
 	public function testGetAddableItemQuantityStacking() : void{
 		$inventory = new SimpleInventory(1);
 		$inventory->addItem(VanillaItems::APPLE()->setCount(60));
