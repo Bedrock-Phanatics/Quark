@@ -29,19 +29,32 @@ use Vow\Deferred;
 use function array_fill;
 use function array_slice;
 use function base64_decode;
+use function bin2hex;
 use function explode;
+use function extension_loaded;
+use function fclose;
+use function fwrite;
 use function implode;
 use function intdiv;
+use function is_resource;
 use function iterator_to_array;
+use function mkdir;
 use function openssl_pkey_get_details;
 use function openssl_pkey_new;
 use function openssl_sign;
 use function openssl_verify;
+use function pack;
 use function random_bytes;
 use function str_repeat;
+use function stream_get_contents;
+use function stream_set_blocking;
+use function stream_socket_client;
+use function strlen;
 use function substr;
+use function sys_get_temp_dir;
 use const OPENSSL_ALGO_SHA384;
 use const OPENSSL_KEYTYPE_EC;
+use const PHP_OS_FAMILY;
 
 final class IrisTransportTest extends TestCase{
 	public function testMutualAuthenticationAndProbeSeparation() : void{
@@ -206,23 +219,24 @@ final class IrisTransportTest extends TestCase{
 	#[TestWith([false])]
 	#[TestWith([true])]
 	public function testImmediateFeedbackLeavesBeforeTheNextIrisEvent(bool $deferred) : void{
-		if(!\extension_loaded("iris") || PHP_OS_FAMILY !== "Linux"){
+		if(!extension_loaded("iris") || PHP_OS_FAMILY !== "Linux"){
 			self::markTestSkipped("Requires ext-iris");
 		}
-		$dir = \sys_get_temp_dir() . "/quark-" . \bin2hex(random_bytes(8));
-		self::assertTrue(\mkdir($dir, 0700));
+		$dir = sys_get_temp_dir() . "/quark-" . bin2hex(random_bytes(8));
+		self::assertTrue(mkdir($dir, 0700));
 		try{
 			$path = $dir . "/socket";
 			$listener = new \Iris\Server($path, 0, 1);
-			$peer = \stream_socket_client("unix://" . $path);
+			$peer = stream_socket_client("unix://" . $path);
 			self::assertIsResource($peer);
-			$preface = "IRIS\x01\x01\x00\x00" . \pack("N", 2 << 20);
-			\fwrite($peer, $preface . \pack("N", 1) . "a" . \pack("N", 1) . "b");
+			$preface = "IRIS\x01\x01\x00\x00" . pack("N", 2 << 20);
+			fwrite($peer, $preface . pack("N", 1) . "a" . pack("N", 1) . "b");
 			$listener->poll();
 			$open = $listener->next();
+			self::assertNotNull($open);
 			self::assertSame(1, $open[0]);
 			$id = $open[1];
-			\stream_set_blocking($peer, false);
+			stream_set_blocking($peer, false);
 			$interface = (new \ReflectionClass(IrisInterface::class))->newInstanceWithoutConstructor();
 			$session = $this->createMock(NetworkSession::class);
 			$session->expects(self::exactly(2))->method("handleEncoded")->willReturnCallback(static function(string $input) use ($interface, $id, $peer, $preface, $deferred) : void{
@@ -238,8 +252,8 @@ final class IrisTransportTest extends TestCase{
 						(new \ReflectionMethod(IrisInterface::class, "resume"))->invoke($interface, $id);
 					}
 				}else{
-					$expected = $preface . \pack("N", 5) . "chunk" . \pack("N", 6) . "attack" . \pack("N", 6) . "motion";
-					self::assertSame($expected, \stream_get_contents($peer, \strlen($expected)));
+					$expected = $preface . pack("N", 5) . "chunk" . pack("N", 6) . "attack" . pack("N", 6) . "motion";
+					self::assertSame($expected, stream_get_contents($peer, strlen($expected)));
 				}
 			});
 			(new \ReflectionProperty(IrisInterface::class, "listener"))->setValue($interface, $listener);
@@ -247,8 +261,8 @@ final class IrisTransportTest extends TestCase{
 			(new \ReflectionProperty(IrisInterface::class, "sessions"))->setValue($interface, [$id => $session]);
 			(new \ReflectionMethod(IrisInterface::class, "process"))->invoke($interface, true);
 		}finally{
-			if(isset($peer) && \is_resource($peer)){
-				\fclose($peer);
+			if(isset($peer) && is_resource($peer)){
+				fclose($peer);
 			}
 			if(isset($listener)){
 				$listener->shutdown();
