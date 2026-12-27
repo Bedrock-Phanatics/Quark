@@ -28,6 +28,7 @@ use quark\inventory\transaction\action\SlotChangeAction;
 use quark\item\Item;
 use quark\item\VanillaItems;
 use quark\player\InventoryWindow;
+use function min;
 
 /**
  * Records changes made through the normal Inventory API (addItem() and so on) without touching the real inventory,
@@ -50,6 +51,11 @@ final class SlotChangeActionBuilder extends BaseInventory{
 
 	public function getInventoryWindow() : InventoryWindow{
 		return $this->inventoryWindow;
+	}
+
+	protected function getSlotStackLimit(int $slot) : int{
+		$inventory = $this->inventoryWindow->getInventory();
+		return min($this->getMaxStackSize(), $inventory instanceof BaseInventory ? $inventory->getSlotStackLimit($slot) : $inventory->getMaxStackSize());
 	}
 
 	protected function internalSetContents(array $items) : void{

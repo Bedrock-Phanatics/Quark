@@ -32,6 +32,7 @@ use function array_fill_keys;
 use function array_keys;
 use function count;
 use function is_int;
+use function min;
 use function spl_object_id;
 
 /**
@@ -149,6 +150,10 @@ final class CombinedInventoryProxy extends BaseInventory{
 		$inventory = $this->slotOwners[$slot] ?? throw new \InvalidArgumentException("Invalid combined inventory slot $slot");
 		$localSlot = $slot - $this->slotOffsets[$slot];
 		return $inventory;
+	}
+
+	protected function getSlotStackLimit(int $slot) : int{
+		return min($this->getMaxStackSize(), $this->slotOwners[$slot]->getMaxStackSize());
 	}
 
 	protected function internalSetItem(int $index, Item $item) : void{

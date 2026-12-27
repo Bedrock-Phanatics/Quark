@@ -124,6 +124,27 @@ class BaseInventoryTest extends TestCase{
 		self::assertTrue($leftover[0]->equalsExact(VanillaItems::APPLE()));
 	}
 
+	public function testEmptyItemsHaveNoAddableQuantity() : void{
+		$inventory = new SimpleInventory(1);
+		foreach([VanillaItems::APPLE()->setCount(-1), VanillaItems::AIR()->setCount(1)] as $item){
+			self::assertSame(0, $inventory->getAddableItemQuantity($item));
+			self::assertFalse($inventory->canAddItem($item));
+		}
+	}
+
+	public function testListenerCanStopInsertionByLoweringTheLimit() : void{
+		$inventory = new SimpleInventory(2);
+		$inventory->setItem(0, VanillaItems::APPLE()->setCount(63));
+		$inventory->getListeners()->add(CallbackInventoryListener::onAnyChange(static function() use ($inventory) : void{
+			$inventory->setMaxStackSize(0);
+		}));
+
+		$leftover = $inventory->addItem(VanillaItems::APPLE()->setCount(2));
+		self::assertSame(64, $inventory->getItem(0)->getCount());
+		self::assertTrue($inventory->isSlotEmpty(1));
+		self::assertTrue($leftover[0]->equalsExact(VanillaItems::APPLE()));
+	}
+
 	public function testNegativeStackLimitIsRejected() : void{
 		$inventory = new SimpleInventory(1);
 		$this->expectException(\InvalidArgumentException::class);

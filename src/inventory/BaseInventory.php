@@ -63,6 +63,10 @@ abstract class BaseInventory implements Inventory, SlotValidatedInventory{
 		return $this->maxStackSize;
 	}
 
+	protected function getSlotStackLimit(int $slot) : int{
+		return $this->getMaxStackSize();
+	}
+
 	public function setMaxStackSize(int $size) : void{
 		if($size < 0){
 			throw new \InvalidArgumentException("Maximum stack size cannot be negative");
@@ -186,7 +190,18 @@ abstract class BaseInventory implements Inventory, SlotValidatedInventory{
 		return $this->getAddableItemQuantity($item) === $item->getCount();
 	}
 
+	private function getMergeSpace(int $slot, Item $item, int $maxStackSize) : int{
+		$count = $this->getMatchingItemCount($slot, $item, true);
+		if($count <= 0 || $count >= $maxStackSize){
+			return 0;
+		}
+		return max(0, min($maxStackSize, $this->getSlotStackLimit($slot)) - $count);
+	}
+
 	public function getAddableItemQuantity(Item $item) : int{
+		if($item->isNull()){
+			return 0;
+		}
 		$count = $item->getCount();
 		$maxStackSize = min($this->getMaxStackSize(), $item->getMaxStackSize());
 		if($maxStackSize <= 0){
@@ -195,12 +210,9 @@ abstract class BaseInventory implements Inventory, SlotValidatedInventory{
 
 		for($i = 0, $size = $this->getSize(); $i < $size; ++$i){
 			if($this->isSlotEmpty($i)){
-				$count -= $maxStackSize;
+				$count -= min($maxStackSize, $this->getSlotStackLimit($i));
 			}elseif($maxStackSize > 1){
-				$slotCount = $this->getMatchingItemCount($i, $item, true);
-				if($slotCount > 0 && ($diff = $maxStackSize - $slotCount) > 0){
-					$count -= $diff;
-				}
+				$count -= $this->getMergeSpace($i, $item, $maxStackSize);
 			}
 
 			if($count <= 0){
@@ -247,22 +259,17 @@ abstract class BaseInventory implements Inventory, SlotValidatedInventory{
 				$firstEmpty ??= $i;
 				continue;
 			}
-			$slotCount = $this->getMatchingItemCount($i, $newItem, true);
-			if($slotCount === 0){
+			$space = $this->getMergeSpace($i, $newItem, $maxStackSize);
+			if($space === 0){
 				continue;
 			}
-
-			if($slotCount < $maxStackSize){
-				$amount = min($maxStackSize - $slotCount, $newItem->getCount());
-				if($amount > 0){
-					$newItem->setCount($newItem->getCount() - $amount);
-					$slotItem = $this->getItem($i);
-					$slotItem->setCount($slotItem->getCount() + $amount);
-					$this->setItem($i, $slotItem);
-					if($newItem->getCount() <= 0){
-						return $newItem;
-					}
-				}
+			$amount = min($space, $newItem->getCount());
+			$newItem->setCount($newItem->getCount() - $amount);
+			$slotItem = $this->getItem($i);
+			$slotItem->setCount($slotItem->getCount() + $amount);
+			$this->setItem($i, $slotItem);
+			if($newItem->getCount() <= 0){
+				return $newItem;
 			}
 		}
 
@@ -271,7 +278,10 @@ abstract class BaseInventory implements Inventory, SlotValidatedInventory{
 			if(!$this->isSlotEmpty($i)){
 				continue;
 			}
-			$amount = min($maxStackSize, $newItem->getCount());
+			$amount = min($maxStackSize, $this->getSlotStackLimit($i), $newItem->getCount());
+			if($amount <= 0){
+				continue;
+			}
 			$newItem->setCount($newItem->getCount() - $amount);
 			$slotItem = clone $newItem;
 			$slotItem->setCount($amount);

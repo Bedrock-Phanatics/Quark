@@ -40,6 +40,25 @@ final class SlotChangeActionBuilderTest extends TestCase{
 		return new PlayerInventoryWindow($player, $inventory, PlayerInventoryType::INVENTORY);
 	}
 
+	public function testInsertionRespectsBackingStackLimits() : void{
+		$left = new SimpleInventory(1);
+		$left->setMaxStackSize(0);
+		$right = new SimpleInventory(2);
+		$right->setMaxStackSize(2);
+		$right->setItem(0, VanillaItems::APPLE());
+		$proxy = new CombinedInventoryProxy([$left, $right]);
+		$item = VanillaItems::APPLE()->setCount(4);
+
+		foreach([new SlotChangeActionBuilder($this->window($proxy)), $proxy] as $inventory){
+			self::assertSame(3, $inventory->getAddableItemQuantity($item));
+			$leftover = $inventory->addItem($item);
+			self::assertTrue($inventory->isSlotEmpty(0));
+			self::assertSame(2, $inventory->getItem(1)->getCount());
+			self::assertSame(2, $inventory->getItem(2)->getCount());
+			self::assertTrue($leftover[0]->equalsExact(VanillaItems::APPLE()));
+		}
+	}
+
 	public function testRestoringASlotDropsTheEarlierChange() : void{
 		$inventory = new SimpleInventory(2);
 		$inventory->setItem(0, VanillaItems::STICK()->setCount(64));
