@@ -124,10 +124,26 @@ class BaseInventoryTest extends TestCase{
 		self::assertTrue($leftover[0]->equalsExact(VanillaItems::APPLE()));
 	}
 
+	public function testNegativeStackLimitIsRejected() : void{
+		$inventory = new SimpleInventory(1);
+		$this->expectException(\InvalidArgumentException::class);
+		$inventory->setMaxStackSize(-1);
+	}
+
+	public function testZeroStackLimitLeavesItemsUntouched() : void{
+		$inventory = new SimpleInventory(2);
+		$inventory->setMaxStackSize(0);
+		$item = VanillaItems::APPLE();
+		self::assertSame(0, $inventory->getAddableItemQuantity($item));
+		self::assertTrue($inventory->addItem($item)[0]->equalsExact($item));
+		self::assertSame([], $inventory->getContents());
+	}
+
 	public function testSingleItemSlotsSkipOccupiedSlots() : void{
 		$inventory = new SimpleInventory(3);
 		$inventory->setMaxStackSize(1);
 		$inventory->setItem(1, VanillaItems::DIAMOND());
+		self::assertSame(2, $inventory->getAddableItemQuantity(VanillaItems::APPLE()->setCount(3)));
 		$leftover = $inventory->addItem(VanillaItems::APPLE()->setCount(3));
 		self::assertTrue($inventory->getItem(0)->equalsExact(VanillaItems::APPLE()));
 		self::assertTrue($inventory->getItem(1)->equalsExact(VanillaItems::DIAMOND()));

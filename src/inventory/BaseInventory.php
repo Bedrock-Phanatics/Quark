@@ -64,6 +64,9 @@ abstract class BaseInventory implements Inventory, SlotValidatedInventory{
 	}
 
 	public function setMaxStackSize(int $size) : void{
+		if($size < 0){
+			throw new \InvalidArgumentException("Maximum stack size cannot be negative");
+		}
 		$this->maxStackSize = $size;
 	}
 
@@ -186,11 +189,14 @@ abstract class BaseInventory implements Inventory, SlotValidatedInventory{
 	public function getAddableItemQuantity(Item $item) : int{
 		$count = $item->getCount();
 		$maxStackSize = min($this->getMaxStackSize(), $item->getMaxStackSize());
+		if($maxStackSize <= 0){
+			return 0;
+		}
 
 		for($i = 0, $size = $this->getSize(); $i < $size; ++$i){
 			if($this->isSlotEmpty($i)){
 				$count -= $maxStackSize;
-			}else{
+			}elseif($maxStackSize > 1){
 				$slotCount = $this->getMatchingItemCount($i, $item, true);
 				if($slotCount > 0 && ($diff = $maxStackSize - $slotCount) > 0){
 					$count -= $diff;
@@ -231,6 +237,9 @@ abstract class BaseInventory implements Inventory, SlotValidatedInventory{
 	private function internalAddItem(Item $newItem) : Item{
 		$size = $this->getSize();
 		$maxStackSize = min($this->getMaxStackSize(), $newItem->getMaxStackSize());
+		if($maxStackSize <= 0){
+			return $newItem;
+		}
 		$firstEmpty = $maxStackSize === 1 ? 0 : null;
 
 		for($i = 0; $maxStackSize > 1 && $i < $size; ++$i){
