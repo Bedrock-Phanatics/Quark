@@ -172,10 +172,12 @@ final class LogDispatcher extends Thread{
 					$dispatch(serialize(Event::create("warning", "Dropped " . ($drops - $reportedDrops) . " low-priority log events because the queue was full", "Logger")));
 					$reportedDrops = $drops;
 				}
+				// A close after the flush acknowledgement must get another pass to report pending drops.
+				$drained = $this->queue->drained();
 				if(isset($sinks["console"]) && $sinks["console"] instanceof ConsoleSink){
 					$consoleDrops = $sinks["console"]->getDroppedCount();
 					$this->queue->setConsoleDropped($consoleDrops);
-					if($consoleDrops > $reportedConsoleDrops && (hrtime(true) - $lastConsoleReport >= 1000000000 || $this->queue->drained())){
+					if($consoleDrops > $reportedConsoleDrops && (hrtime(true) - $lastConsoleReport >= 1000000000 || $drained)){
 						$report = Event::create("warning", "Console dropped " . ($consoleDrops - $reportedConsoleDrops) . " output events while blocked", "Logger");
 						foreach(["file", "json"] as $name){
 							if(isset($sinks[$name])){ try{ $sinks[$name]->write($report); }catch(\Throwable $error){ $reportFailure($name, $error); } }
@@ -186,14 +188,14 @@ final class LogDispatcher extends Thread{
 				}
 				[$ticket, $target] = $this->queue->flushRequest();
 				$barrier = $ticket > $acknowledged && $processed >= $target;
-				if($barrier || hrtime(true) - $lastFlush >= $config->flushMs * 1000000 || $this->queue->drained()){
+				if($barrier || hrtime(true) - $lastFlush >= $config->flushMs * 1000000 || $drained){
 					$flush();
 					$lastFlush = hrtime(true);
 					if($barrier){ $this->queue->acknowledge($ticket); $acknowledged = $ticket; }
 				}else{
 					if(isset($sinks["console"])){ try{ $sinks["console"]->flush(); }catch(\Throwable $error){ $reportFailure("console", $error); } }
 				}
-			}while(!$this->queue->drained());
+			}while(!$drained);
 		}catch(\Throwable $error){
 			$failure = $error->getMessage();
 			EmergencyWriter::write($emergency, Event::create("critical", $failure, "Logger"), "Dispatcher failure");
