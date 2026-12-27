@@ -1301,7 +1301,7 @@ class Player extends Human implements CommandSender, ChunkListener, IPlayer, Nev
 		$world = $this->getWorld();
 		$viewMask = $this->getChunkViewMask();
 		$tickingChunkRadius = $world->getChunkTickRadius();
-		$keptChunkRadius = max($tickingChunkRadius, 1);
+		$keptChunkRadius = $this->releaseViewOnlyChunks ? max($tickingChunkRadius, 1) : 0;
 		$spawnChunksRemaining = $this->spawnChunkLoadCount !== -1 ? $this->spawnThreshold + 1 : 0;
 		$pendingSpawnChunks = [];
 
