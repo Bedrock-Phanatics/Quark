@@ -63,7 +63,6 @@ use quark\world\sound\EntityAttackNoDamageSound;
 use quark\world\sound\Sound;
 use quark\world\World;
 use quark\world\WorldManager;
-use const M_SQRT3;
 
 final class CustomEquipmentTest extends TestCase{
 	private EquipmentTestPlayer $attacker;
@@ -74,7 +73,7 @@ final class CustomEquipmentTest extends TestCase{
 
 	protected function setUp() : void{
 		$server = $this->createMock(Server::class);
-		$config = $this->createStub(Config::class);
+		$config = self::createStub(Config::class);
 		$config->method("getNested")->willReturn(true);
 		$server->method("getConfigGroup")->willReturn(new ServerConfigGroup($config));
 		$this->world = $this->createMock(World::class);

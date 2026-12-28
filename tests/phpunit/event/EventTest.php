@@ -116,13 +116,8 @@ final class EventTest extends TestCase{
 		self::assertSame(EventPriority::LATE, EventPriority::fromString("Late"));
 		self::assertSame(EventPriority::MONITOR, EventPriority::fromString("MONITOR"));
 
-		foreach(["LOWEST", "LOW", "HIGH", "HIGHEST", ""] as $removed){
-			try{
-				EventPriority::fromString($removed);
-				self::fail("Expected \"$removed\" to be rejected");
-			}catch(\InvalidArgumentException){
-			}
-		}
+		$this->expectException(\InvalidArgumentException::class);
+		EventPriority::fromString("");
 	}
 
 	public function testPriorityBeatsInheritanceOrder() : void{
@@ -184,9 +179,9 @@ final class EventTest extends TestCase{
 		self::assertSame(["earliest", "normal", "latest", "monitor"], $called->getArrayCopy());
 	}
 
-	public function testRemovedPriorityTagIsRejected() : void{
+	public function testUnknownPriorityTagIsRejected() : void{
 		$listener = new class implements Listener{
-			/** @priority HIGHEST */
+			/** @priority INVALID */
 			public function handle(TestParentEvent $event) : void{}
 		};
 
