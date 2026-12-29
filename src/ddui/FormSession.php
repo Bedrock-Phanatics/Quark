@@ -33,6 +33,8 @@ final class FormSession{
 	private array $inputIds = [];
 	/** @var array<string, int> */
 	private array $revisions = [];
+	/** @var array<string, Value>|null */
+	private ?array $batch = null;
 
 	/**
 	 * @internal
@@ -64,7 +66,11 @@ final class FormSession{
 
 	public function getValue(string $id) : bool|int|string{
 		$control = $this->getControl($id);
-		return $this->fields[$control["path"] . $control["value"]];
+		if($control["value"] === ""){
+			throw new \InvalidArgumentException("DDUI control has no value");
+		}
+		$path = $control["path"] . $control["value"];
+		return $this->batch[$path] ?? $this->fields[$path];
 	}
 
 	public function setValue(string $id, bool|int|string $value) : bool{
@@ -79,6 +85,9 @@ final class FormSession{
 		$changes = [];
 		foreach($values as $id => $value){
 			$control = $this->getControl((string) $id);
+			if($control["value"] === ""){
+				throw new \InvalidArgumentException("DDUI control has no value");
+			}
 			$path = $control["path"] . $control["value"];
 			if(!self::isValidValue($value, $this->fields[$path], $control["range"])){
 				throw new \InvalidArgumentException("Invalid DDUI value for " . $id);
@@ -86,6 +95,25 @@ final class FormSession{
 			$changes[$path] = $value;
 		}
 		return $this->apply($changes);
+	}
+
+	/** @param \Closure(self) : void $changes */
+	public function batch(\Closure $changes) : bool{
+		if(!$this->isOpen()){
+			return false;
+		}
+		if($this->batch !== null){
+			$changes($this);
+			return $this->isOpen();
+		}
+		$this->batch = [];
+		try{
+			$changes($this);
+			$pending = $this->batch ?? [];
+		}finally{
+			$this->batch = null;
+		}
+		return $this->isOpen() && $this->apply($pending);
 	}
 
 	public function setTitle(string $title) : bool{
@@ -165,6 +193,10 @@ final class FormSession{
 		$controller = $this->controller;
 		if($controller === null){
 			return false;
+		}
+		if(!$force && $this->batch !== null){
+			$this->batch = [...$this->batch, ...$values];
+			return true;
 		}
 		$updates = [];
 		$newFields = 0;
@@ -276,6 +308,7 @@ final class FormSession{
 		$callback = $this->onClose;
 		$this->controller = null;
 		$this->onClose = null;
+		$this->batch = null;
 		$this->controls = $this->fields = $this->inputIds = $this->revisions = [];
 		if($player !== null && $reason !== null){
 			$callback?->__invoke($player, $reason);

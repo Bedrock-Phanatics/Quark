@@ -207,6 +207,48 @@ final class CustomFormTest extends TestCase{
 		self::assertContainsEquals(new DataStoreRemoval("minecraft.custom_form_data_1.layout[4].tooltip"), $removal->values);
 	}
 
+	public function testBatchCoalescesUpdatesAndRejectsValuelessControls() : void{
+		$view = (new CustomForm("Preferences"))
+			->toggle("alerts", "Alerts", true, description: "Play alert sounds")
+			->divider("sep")
+			->spacer("gap")
+			->button("reset", "Reset", static function() : void{})
+			->show($this->player);
+		self::assertNotNull($view);
+
+		try{
+			$view->getValue("sep");
+			self::fail("Expected divider getValue() to fail");
+		}catch(\InvalidArgumentException){
+		}
+		try{
+			$view->setValue("gap", "invalid");
+			self::fail("Expected spacer setValue() to fail");
+		}catch(\InvalidArgumentException){
+		}
+
+		self::assertTrue($view->batch(static function(FormSession $form) : void{
+			$form->setValue("alerts", false);
+			self::assertFalse($form->getValue("alerts"));
+			$form->setDescription("alerts", "Temporary");
+			$form->setDescription("alerts", "Alerts muted");
+			$form->setVisible("sep", false);
+			$form->setDisabled("reset", true);
+			$form->setTooltip("reset", "Nothing to reset");
+		}));
+		self::assertCount(2, $this->sent);
+		$update = $this->sent[1][0];
+		self::assertInstanceOf(ClientboundDataStorePacket::class, $update);
+		self::assertCount(5, $update->values);
+
+		$this->allowSend = false;
+		self::assertFalse($view->batch(static function(FormSession $form) : void{
+			$form->setValue("alerts", true);
+			$form->setDescription("alerts", "Vetoed");
+		}));
+		self::assertFalse($view->getValue("alerts"));
+	}
+
 	private function deliver(DataStoreUpdate $update) : void{
 		self::assertTrue($this->handler->handleServerboundDataStore(ServerboundDataStorePacket::create($update)));
 	}
