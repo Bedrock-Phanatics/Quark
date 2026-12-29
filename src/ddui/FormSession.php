@@ -8,6 +8,7 @@ use pocketmine\network\mcpe\protocol\ClientboundDataDrivenUICloseScreenPacket;
 use pocketmine\network\mcpe\protocol\ClientboundDataDrivenUIShowScreenPacket;
 use pocketmine\network\mcpe\protocol\ClientboundDataStorePacket;
 use pocketmine\network\mcpe\protocol\ClientboundPacket;
+use pocketmine\network\mcpe\protocol\ListSizeLimits;
 use pocketmine\network\mcpe\protocol\types\ddui\DataStoreChange;
 use pocketmine\network\mcpe\protocol\types\ddui\DataStoreRemoval;
 use pocketmine\network\mcpe\protocol\types\ddui\DataStoreUpdate;
@@ -16,6 +17,7 @@ use pocketmine\network\mcpe\protocol\types\ddui\update\DoubleDataStoreUpdateValu
 use pocketmine\network\mcpe\protocol\types\ddui\update\StringDataStoreUpdateValue;
 use quark\player\Player;
 use function array_values;
+use function count;
 use function is_bool;
 use function is_float;
 use function is_int;
@@ -108,6 +110,48 @@ final class FormSession{
 		return $this->apply([$path => $disabled]);
 	}
 
+	public function setLabel(string $id, string $label) : bool{
+		if(!CustomForm::isValidText($label)){
+			throw new \InvalidArgumentException("Invalid DDUI label");
+		}
+		if(!$this->isOpen()){
+			return false;
+		}
+		$path = $this->getControl($id)["path"] . "label";
+		if(!isset($this->fields[$path])){
+			throw new \InvalidArgumentException("DDUI control has no label");
+		}
+		return $this->apply([$path => $label]);
+	}
+
+	public function setDescription(string $id, string $description) : bool{
+		if(!CustomForm::isValidText($description)){
+			throw new \InvalidArgumentException("Invalid DDUI description");
+		}
+		if(!$this->isOpen()){
+			return false;
+		}
+		$control = $this->getControl($id);
+		if(!$control["writable"]){
+			throw new \InvalidArgumentException("DDUI control cannot have a description");
+		}
+		return $this->apply([$control["path"] . "description" => $description]);
+	}
+
+	public function setTooltip(string $id, string $tooltip) : bool{
+		if(!CustomForm::isValidText($tooltip)){
+			throw new \InvalidArgumentException("Invalid DDUI tooltip");
+		}
+		if(!$this->isOpen()){
+			return false;
+		}
+		$control = $this->getControl($id);
+		if(!isset($this->fields[$control["path"] . "onClick"])){
+			throw new \InvalidArgumentException("DDUI control cannot have a tooltip");
+		}
+		return $this->apply([$control["path"] . "tooltip" => $tooltip]);
+	}
+
 	/** @return Control */
 	private function getControl(string $id) : array{
 		if(!$this->isOpen()){
@@ -123,9 +167,17 @@ final class FormSession{
 			return false;
 		}
 		$updates = [];
+		$newFields = 0;
 		foreach($values as $path => $value){ // @phpstan-ignore pocketmine.foreach.stringKeys (all paths are fixed names or layout paths)
-			if($force || $this->fields[$path] !== $value){
-				$revision = ($this->revisions[$path] ?? 1) + 1;
+			$exists = isset($this->fields[$path]);
+			if(!$exists && $value === ""){
+				continue;
+			}
+			if($force || !$exists || $this->fields[$path] !== $value){
+				if(!$exists && count($this->fields) + (++$newFields) > ListSizeLimits::DATA_STORE_UPDATES){
+					throw new \LengthException("Too many DDUI form properties");
+				}
+				$revision = ($this->revisions[$path] ?? ($exists ? 1 : 0)) + 1;
 				if($revision > 0xffffffff){
 					return false;
 				}

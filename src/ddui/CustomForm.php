@@ -8,6 +8,7 @@ use pocketmine\network\mcpe\protocol\ListSizeLimits;
 use quark\player\Player;
 use function array_is_list;
 use function count;
+use function is_array;
 use function is_string;
 use function json_encode;
 use function mb_check_encoding;
@@ -17,6 +18,7 @@ use const JSON_THROW_ON_ERROR;
 
 /**
  * @phpstan-type Value bool|int|string
+ * @phpstan-type DropdownOption string|array{label: string, description?: string}
  * @phpstan-type FormCallback \Closure(Player, FormSession) : void
  * @phpstan-type Control array{path: string, value: string, writable: bool, range: array{int, int}|null, callback: FormCallback|null}
  */
@@ -53,47 +55,91 @@ final class CustomForm{
 		return $this->add($id, "header", "text", ["text" => $text], $visible);
 	}
 
-	public function spacer() : self{
-		return $this->add(null, "spacer", "", [], true);
+	public function divider(?string $id = null, bool $visible = true) : self{
+		return $this->add($id, "divider", "", [], $visible);
+	}
+
+	public function spacer(?string $id = null, bool $visible = true) : self{
+		return $this->add($id, "spacer", "", [], $visible);
+	}
+
+	public function closeButton(bool $visible = true) : self{
+		$this->fields["closeButton.visible"] = $visible;
+		return $this;
+	}
+
+	public function topCloseButton(bool $visible = true) : self{
+		$this->fields["top_close_button_visible"] = $visible;
+		return $this;
 	}
 
 	/** @param FormCallback $onClick */
-	public function button(string $id, string $label, \Closure $onClick, bool $visible = true, bool $disabled = false) : self{
-		return $this->add($id, "button", "label", ["label" => $label, "onClick" => 0, "disabled" => $disabled], $visible, callback: $onClick);
+	public function button(string $id, string $label, \Closure $onClick, bool $visible = true, bool $disabled = false, string $tooltip = "") : self{
+		$fields = ["label" => $label, "onClick" => 0, "disabled" => $disabled];
+		if($tooltip !== ""){
+			$fields["tooltip"] = $tooltip;
+		}
+		return $this->add($id, "button", "label", $fields, $visible, callback: $onClick);
 	}
 
 	/** @param FormCallback|null $onChange */
-	public function textField(string $id, string $label, string $value = "", ?\Closure $onChange = null, bool $visible = true, bool $disabled = false) : self{
-		return $this->add($id, "textfield", "text", ["label" => $label, "text" => $value, "disabled" => $disabled], $visible, true, callback: $onChange);
+	public function textField(string $id, string $label, string $value = "", ?\Closure $onChange = null, bool $visible = true, bool $disabled = false, string $description = "") : self{
+		$fields = ["label" => $label, "text" => $value, "disabled" => $disabled];
+		if($description !== ""){
+			$fields["description"] = $description;
+		}
+		return $this->add($id, "textfield", "text", $fields, $visible, true, callback: $onChange);
 	}
 
 	/** @param FormCallback|null $onChange */
-	public function toggle(string $id, string $label, bool $value = false, ?\Closure $onChange = null, bool $visible = true, bool $disabled = false) : self{
-		return $this->add($id, "toggle", "toggled", ["label" => $label, "toggled" => $value, "disabled" => $disabled], $visible, true, callback: $onChange);
+	public function toggle(string $id, string $label, bool $value = false, ?\Closure $onChange = null, bool $visible = true, bool $disabled = false, string $description = "") : self{
+		$fields = ["label" => $label, "toggled" => $value, "disabled" => $disabled];
+		if($description !== ""){
+			$fields["description"] = $description;
+		}
+		return $this->add($id, "toggle", "toggled", $fields, $visible, true, callback: $onChange);
 	}
 
 	/** @param FormCallback|null $onChange */
-	public function slider(string $id, string $label, int $min, int $max, int $value, ?\Closure $onChange = null, bool $visible = true, bool $disabled = false) : self{
+	public function slider(string $id, string $label, int $min, int $max, int $value, ?\Closure $onChange = null, bool $visible = true, bool $disabled = false, string $description = "") : self{
 		if($min < -9007199254740991 || $max > 9007199254740991 || $min >= $max || $value < $min || $value > $max){
 			throw new \InvalidArgumentException("Invalid DDUI slider bounds or value");
 		}
-		return $this->add($id, "slider", "value", ["label" => $label, "value" => $value, "minValue" => $min, "maxValue" => $max, "step" => 1, "disabled" => $disabled], $visible, true, [$min, $max], $onChange);
+		$fields = ["label" => $label, "value" => $value, "minValue" => $min, "maxValue" => $max, "step" => 1, "disabled" => $disabled];
+		if($description !== ""){
+			$fields["description"] = $description;
+		}
+		return $this->add($id, "slider", "value", $fields, $visible, true, [$min, $max], $onChange);
 	}
 
 	/**
-	 * @param list<string>      $items
-	 * @param FormCallback|null $onChange
+	 * @param list<DropdownOption> $items
+	 * @param FormCallback|null    $onChange
 	 */
-	public function dropdown(string $id, string $label, array $items, int $selected = 0, ?\Closure $onChange = null, bool $visible = true, bool $disabled = false) : self{
+	public function dropdown(string $id, string $label, array $items, int $selected = 0, ?\Closure $onChange = null, bool $visible = true, bool $disabled = false, string $description = "") : self{
 		if(!array_is_list($items) || $selected < 0 || !isset($items[$selected]) || count($items) > 100){
 			throw new \InvalidArgumentException("Invalid DDUI dropdown items or selection");
 		}
 		$options = [];
 		foreach($items as $index => $item){
-			self::checkText($item);
-			$options[] = ["label" => $item, "value" => $index, "description" => ""];
+			if(is_string($item)){
+				$itemLabel = $item;
+				$itemDescription = "";
+			}elseif(is_array($item) && isset($item["label"]) && is_string($item["label"]) && (!isset($item["description"]) || is_string($item["description"]))){
+				$itemLabel = $item["label"];
+				$itemDescription = $item["description"] ?? "";
+			}else{
+				throw new \InvalidArgumentException("Invalid DDUI dropdown item");
+			}
+			self::checkText($itemLabel);
+			self::checkText($itemDescription);
+			$options[] = ["label" => $itemLabel, "value" => $index, "description" => $itemDescription];
 		}
-		return $this->add($id, "dropdown", "value", ["label" => $label, "value" => $selected, "items.__is_array" => true, "items" => json_encode($options, JSON_THROW_ON_ERROR), "disabled" => $disabled], $visible, true, [0, count($items) - 1], $onChange);
+		$fields = ["label" => $label, "value" => $selected, "items.__is_array" => true, "items" => json_encode($options, JSON_THROW_ON_ERROR), "disabled" => $disabled];
+		if($description !== ""){
+			$fields["description"] = $description;
+		}
+		return $this->add($id, "dropdown", "value", $fields, $visible, true, [0, count($items) - 1], $onChange);
 	}
 
 	/** @param \Closure(Player, string) : void $callback */

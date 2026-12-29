@@ -159,6 +159,54 @@ final class CustomFormTest extends TestCase{
 		self::assertSame([], $this->sent);
 	}
 
+	public function testDescriptionsTooltipsDividersAndCloseControls() : void{
+		$form = (new CustomForm("Preferences"))
+			->closeButton(false)
+			->topCloseButton(false)
+			->toggle("alerts", "Alerts", true, description: "Play alert sounds")
+			->dropdown("layout", "Layout", [
+				["label" => "Default", "description" => "Economy and faction stats"],
+				["label" => "Combat", "description" => "Armor durability and cooldowns"],
+			], description: "Choose a sidebar")
+			->divider("sep")
+			->spacer("gap", false)
+			->button("reset", "Reset", static function() : void{}, tooltip: "Restore defaults");
+
+		$view = $form->show($this->player);
+		self::assertNotNull($view);
+		[$store] = $this->sent[0];
+		self::assertInstanceOf(ClientboundDataStorePacket::class, $store);
+		$fields = [];
+		foreach($store->values as $change){
+			self::assertInstanceOf(DataStoreChange::class, $change);
+			$fields[$change->getName()] = $change->getData();
+		}
+
+		self::assertEquals(new BoolDataStoreUpdateValue(false), $fields["minecraft.custom_form_data_1.closeButton.visible"]);
+		self::assertEquals(new BoolDataStoreUpdateValue(false), $fields["minecraft.custom_form_data_1.top_close_button_visible"]);
+		self::assertEquals(new StringDataStoreUpdateValue("Play alert sounds"), $fields["minecraft.custom_form_data_1.layout[0].description"]);
+		self::assertEquals(
+			new StringDataStoreUpdateValue('[{"label":"Default","value":0,"description":"Economy and faction stats"},{"label":"Combat","value":1,"description":"Armor durability and cooldowns"}]'),
+			$fields["minecraft.custom_form_data_1.layout[1].items"]
+		);
+		self::assertEquals(new StringDataStoreUpdateValue("Choose a sidebar"), $fields["minecraft.custom_form_data_1.layout[1].description"]);
+		self::assertEquals(new BoolDataStoreUpdateValue(true), $fields["minecraft.custom_form_data_1.layout[2].divider_visible"]);
+		self::assertEquals(new BoolDataStoreUpdateValue(true), $fields["minecraft.custom_form_data_1.layout[3].spacer_visible"]);
+		self::assertEquals(new BoolDataStoreUpdateValue(false), $fields["minecraft.custom_form_data_1.layout[3].visible"]);
+		self::assertEquals(new StringDataStoreUpdateValue("Restore defaults"), $fields["minecraft.custom_form_data_1.layout[4].tooltip"]);
+
+		self::assertTrue($view->setDescription("layout", "Showing Combat sidebar"));
+		self::assertTrue($view->setLabel("reset", "Confirm reset"));
+		self::assertTrue($view->setTooltip("reset", "Click again to confirm"));
+		self::assertTrue($view->setVisible("sep", false));
+		self::assertTrue($view->close());
+
+		$removal = $this->sent[5][1];
+		self::assertInstanceOf(ClientboundDataStorePacket::class, $removal);
+		self::assertContainsEquals(new DataStoreRemoval("minecraft.custom_form_data_1.layout[1].description"), $removal->values);
+		self::assertContainsEquals(new DataStoreRemoval("minecraft.custom_form_data_1.layout[4].tooltip"), $removal->values);
+	}
+
 	private function deliver(DataStoreUpdate $update) : void{
 		self::assertTrue($this->handler->handleServerboundDataStore(ServerboundDataStorePacket::create($update)));
 	}
