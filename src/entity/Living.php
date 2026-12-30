@@ -152,10 +152,7 @@ abstract class Living extends Entity{
 
 		$this->armorInventory = new ArmorInventory();
 		//TODO: load/save armor inventory contents
-		$this->armorInventorySyncListener = CallbackInventoryListener::onAnyChange(fn() => NetworkBroadcastUtils::broadcastEntityEvent(
-			$this->getViewers(),
-			fn(EntityEventBroadcaster $broadcaster, array $recipients) => $broadcaster->onMobArmorChange($recipients, $this)
-		));
+		$this->armorInventorySyncListener = CallbackInventoryListener::onAnyChange($this->broadcastArmorChange(...));
 		$this->armorInventory->getListeners()->add($this->armorInventorySyncListener);
 
 		$health = $this->getMaxHealth();
@@ -452,6 +449,14 @@ abstract class Living extends Entity{
 
 	public function getArmorInventory() : ArmorInventory{
 		return $this->armorInventory;
+	}
+
+	/** Updates viewer equipment without affecting the holder's inventory synchronization. */
+	protected function broadcastArmorChange() : void{
+		NetworkBroadcastUtils::broadcastEntityEvent(
+			$this->getViewers(),
+			fn(EntityEventBroadcaster $broadcaster, array $recipients) => $broadcaster->onMobArmorChange($recipients, $this)
+		);
 	}
 
 	public function setOnFire(int $seconds) : void{
