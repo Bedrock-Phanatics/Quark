@@ -2012,36 +2012,32 @@ class Player extends Human implements CommandSender, ChunkListener, IPlayer, Nev
 		return true;
 	}
 
+	/** Creative ignores wear and consumption, but still applies other item changes. */
+	private static function onlyDamageOrCountChanged(Item $before, Item $after) : bool{
+		$replica = clone $before;
+		$replica->setCount($after->getCount());
+		if($replica instanceof Durable && $after instanceof Durable){
+			$damage = $after->getDamage();
+			if($damage >= 0 && $damage <= $replica->getMaxDurability()){
+				$replica->setDamage($damage);
+			}
+		}
+		return $replica->equalsExact($after);
+	}
+
 	/**
 	 * @param Item[] $extraReturnedItems
 	 */
 	private function returnItemsFromAction(Item $oldHeldItem, Item $newHeldItem, array $extraReturnedItems) : void{
 		$heldItemChanged = false;
 
-		if(!$newHeldItem->equalsExact($oldHeldItem) && $oldHeldItem->equalsExact($this->getMainHandItem())){
-			//determine if the item was changed in some meaningful way, or just damaged/changed count
-			//if it was really changed we always need to set it, whether we have finite resources or not
-			$newReplica = clone $oldHeldItem;
-			$newReplica->setCount($newHeldItem->getCount());
-			if($newReplica instanceof Durable && $newHeldItem instanceof Durable){
-				$newDamage = $newHeldItem->getDamage();
-				if($newDamage >= 0 && $newDamage <= $newReplica->getMaxDurability()){
-					$newReplica->setDamage($newDamage);
-				}
+		if(!$newHeldItem->equalsExact($oldHeldItem) && $oldHeldItem->equalsExact($this->getMainHandItem()) &&
+			($this->hasFiniteResources() || !self::onlyDamageOrCountChanged($oldHeldItem, $newHeldItem))){
+			if($newHeldItem instanceof Durable && $newHeldItem->isBroken()){
+				$this->broadcastSound(new ItemBreakSound());
 			}
-			$damagedOrDeducted = $newReplica->equalsExact($newHeldItem);
-
-			if(!$damagedOrDeducted || $this->hasFiniteResources()){
-				if($newHeldItem instanceof Durable && $newHeldItem->isBroken()){
-					$this->broadcastSound(new ItemBreakSound());
-				}
-				$this->setMainHandItem($newHeldItem);
-				$heldItemChanged = true;
-			}
-		}
-
-		if(!$heldItemChanged){
-			$newHeldItem = $oldHeldItem;
+			$this->setMainHandItem($newHeldItem);
+			$heldItemChanged = true;
 		}
 
 		if($heldItemChanged && count($extraReturnedItems) > 0 && $newHeldItem->isNull()){

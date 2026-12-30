@@ -124,6 +124,34 @@ final class InventoryWindowLifecycleTest extends TestCase{
 		$this->manager->onClientRemoveWindow($closes[count($closes) - 1]->windowId);
 	}
 
+	public function testHeldItemChangesAfterAction() : void{
+		$apply = new \ReflectionMethod(Player::class, "returnItemsFromAction");
+		$sword = VanillaItems::DIAMOND_SWORD();
+		$worn = (clone $sword)->setDamage(1);
+		$this->player->setMainHandItem($sword);
+		$apply->invoke($this->player, $sword, $worn, []);
+		self::assertTrue($this->player->getMainHandItem()->equalsExact($worn));
+
+		// A plugin replaced the stack during the attack. Do not put the sword back.
+		$apples = VanillaItems::APPLE()->setCount(2);
+		$this->player->setMainHandItem($apples);
+		$apply->invoke($this->player, $sword, $worn, []);
+		self::assertTrue($this->player->getMainHandItem()->equalsExact($apples));
+		$apply->invoke($this->player, $apples, VanillaItems::APPLE(), []);
+		self::assertSame(1, $this->player->getMainHandItem()->getCount());
+		$apply->invoke($this->player, VanillaItems::APPLE(), VanillaItems::AIR(), [VanillaItems::BOWL()]);
+		self::assertTrue($this->player->getMainHandItem()->equalsExact(VanillaItems::BOWL()));
+		self::assertCount(1, $this->player->getInventory()->getContents());
+
+		(new \ReflectionProperty(Player::class, "gamemode"))->setValue($this->player, GameMode::CREATIVE);
+		$this->player->setMainHandItem($sword);
+		$apply->invoke($this->player, $sword, $worn, []);
+		self::assertTrue($this->player->getMainHandItem()->equalsExact($sword));
+		$worn->setCustomName("Changed");
+		$apply->invoke($this->player, $sword, $worn, []);
+		self::assertTrue($this->player->getMainHandItem()->equalsExact($worn));
+	}
+
 	public function testOpeningAndClosingTracksTheWindow() : void{
 		$chest = new SimpleInventory(27);
 		$window = $this->chestWindow($chest);
