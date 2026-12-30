@@ -67,7 +67,8 @@ class EntityDamageByEntityEvent extends EntityDamageEvent{
 	 * Returns the attacking entity, or null if the attacker has been killed or closed.
 	 */
 	public function getDamager() : ?Entity{
-		return $this->getEntity()->getWorld()->getServer()->getWorldManager()->findEntity($this->damagerEntityId);
+		$world = $this->getEntity()->getWorld();
+		return $world->getEntity($this->damagerEntityId) ?? $world->getServer()->getWorldManager()->findEntity($this->damagerEntityId);
 	}
 
 	/**

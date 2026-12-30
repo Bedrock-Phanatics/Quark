@@ -43,6 +43,7 @@ class EntityDamageByChildEntityEvent extends EntityDamageByEntityEvent{
 	 * Returns the entity which caused the damage, or null if the entity has been killed or closed.
 	 */
 	public function getChild() : ?Entity{
-		return $this->getEntity()->getWorld()->getServer()->getWorldManager()->findEntity($this->childEntityEid);
+		$world = $this->getEntity()->getWorld();
+		return $world->getEntity($this->childEntityEid) ?? $world->getServer()->getWorldManager()->findEntity($this->childEntityEid);
 	}
 }

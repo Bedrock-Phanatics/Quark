@@ -25,8 +25,11 @@ namespace quark\event;
 
 use PHPUnit\Framework\TestCase;
 use quark\entity\AttributeMap;
+use quark\entity\Entity;
 use quark\entity\Human;
 use quark\entity\HungerManager;
+use quark\event\entity\EntityDamageByChildEntityEvent;
+use quark\event\entity\EntityDamageEvent;
 use quark\event\entity\EntityExhaustEvent;
 use quark\event\fixtures\TestChildEvent;
 use quark\event\fixtures\TestGrandchildEvent;
@@ -35,6 +38,8 @@ use quark\plugin\Plugin;
 use quark\plugin\PluginException;
 use quark\plugin\PluginManager;
 use quark\Server;
+use quark\world\World;
+use quark\world\WorldManager;
 use function array_reverse;
 use function array_unique;
 use function array_values;
@@ -55,6 +60,34 @@ final class EventTest extends TestCase{
 		$this->mockPlugin->method('isEnabled')->willReturn(true);
 
 		$this->pluginManager = new PluginManager($mockServer);
+	}
+
+	public function testDamageSourceLookupFollowsWorldChangesAndRemoval() : void{
+		$world = $this->createMock(World::class);
+		$victim = $this->createMock(Entity::class);
+		$other = $this->createMock(World::class);
+		$victim->method("getWorld")->willReturn($world, $world, $other, $other, $other);
+		$attacker = $this->createMock(Entity::class);
+		$attacker->method("getId")->willReturn(1);
+		$projectile = $this->createMock(Entity::class);
+		$projectile->method("getId")->willReturn(2);
+		foreach([$victim, $attacker, $projectile] as $entity){
+			(new \ReflectionProperty(Entity::class, "closed"))->setValue($entity, true);
+		}
+		$world->method("getEntity")->willReturnMap([[1, $attacker], [2, $projectile]]);
+		$world->expects(self::never())->method("getServer");
+		$hit = new EntityDamageByChildEntityEvent($attacker, $projectile, $victim, EntityDamageEvent::CAUSE_PROJECTILE, 3);
+		self::assertSame($attacker, $hit->getDamager());
+		self::assertSame($projectile, $hit->getChild());
+
+		$manager = $this->createMock(WorldManager::class);
+		$server = $this->createMock(Server::class);
+		$other->method("getServer")->willReturn($server);
+		$server->method("getWorldManager")->willReturn($manager);
+		$manager->expects(self::exactly(3))->method("findEntity")->willReturn($attacker, null, null);
+		self::assertSame($attacker, $hit->getDamager());
+		self::assertNull($hit->getChild());
+		self::assertNull($hit->getDamager());
 	}
 
 	public static function tearDownAfterClass() : void{
