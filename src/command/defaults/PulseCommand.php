@@ -25,9 +25,12 @@ namespace quark\command\defaults;
 
 use quark\command\argument\DurationArgument;
 use quark\command\argument\IntegerArgument;
+use quark\command\argument\PlayerArgument;
 use quark\command\Command;
 use quark\command\CommandSender;
 use quark\permission\DefaultPermissionNames;
+use quark\player\Player;
+use quark\pulse\internal\PulseHitTrace;
 use quark\pulse\PulseSession;
 use quark\utils\TextFormat;
 use function array_slice;
@@ -41,6 +44,7 @@ use function round;
 use function sprintf;
 
 final class PulseCommand extends VanillaCommand{
+	private ?PulseHitTrace $hitTrace = null;
 	private const SPIKE_THRESHOLD_NS = 50000000;
 	private const MAX_SPIKES = 32;
 	private const PREFIX = TextFormat::DARK_GRAY . "[" . TextFormat::DARK_AQUA . "Pulse" . TextFormat::DARK_GRAY . "] " . TextFormat::GRAY;
@@ -59,6 +63,7 @@ final class PulseCommand extends VanillaCommand{
 		$this->syntax("workers")->handler($this->workers(...));
 		$this->syntax("memory")->handler($this->memory(...));
 		$this->syntax("network")->handler($this->network(...));
+		$this->syntax("hits")->registerArgument(new PlayerArgument("attacker", optional: true))->handler($this->hits(...));
 		$this->syntax("report")->handler($this->report(...));
 		$this->syntax("help")->handler($this->help(...));
 	}
@@ -320,8 +325,36 @@ final class PulseCommand extends VanillaCommand{
 		$sender->sendMessage(implode("\n", $lines));
 	}
 
+	private function hits(CommandSender $sender, ?Player $attacker = null) : void{
+		if($attacker !== null){
+			if($this->hitTrace !== null){
+				$sender->sendMessage(self::msg("Save the previous capture with /pulse hits first."));
+				return;
+			}
+			$session = $attacker->getNetworkSession();
+			$this->hitTrace = new PulseHitTrace($session);
+			$session->setHitTrace($this->hitTrace);
+			$sender->sendMessage(self::msg("Tracing melee from " . $attacker->getName() . " for up to 60s or 600 attempts. Run /pulse hits to stop and save."));
+			return;
+		}
+		if($this->hitTrace === null){
+			$sender->sendMessage(self::msg("Start with /pulse hits <attacker>."));
+			return;
+		}
+		try{
+			$file = $this->hitTrace->save($sender->getServer()->getFilesystemPaths()->profiles());
+		}catch(\Throwable $e){
+			$sender->sendMessage(self::msg("Could not save hits. Retry /pulse hits. " . $e->getMessage()));
+			return;
+		}
+		$summary = $this->hitTrace->summary();
+		$this->hitTrace = null;
+		$sender->sendMessage(self::msg($summary . "\nHit trace saved to " . $file));
+	}
+
 	private function help(CommandSender $sender) : void{
 		$lines = [];
+		$lines[] = self::msg(self::cmd("/pulse hits <attacker>") . " trace melee, " . self::cmd("/pulse hits") . " stop and save");
 		$lines[] = self::msg(self::cmd("/pulse start [time]") . " record, e.g. 60s, 5m, 1h");
 		$lines[] = self::msg(self::cmd("/pulse stop") . " stop and save the report");
 		$lines[] = self::msg(self::cmd("/pulse status") . " CPU, memory, ticks; " . self::cmd("/pulse top [1-10]") . " costs; " . self::cmd("/pulse spikes [1-10]") . " slow ticks");

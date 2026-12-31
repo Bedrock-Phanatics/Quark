@@ -35,6 +35,7 @@ use pocketmine\network\mcpe\protocol\ClientboundCloseFormPacket;
 use pocketmine\network\mcpe\protocol\ClientboundPacket;
 use pocketmine\network\mcpe\protocol\DisconnectPacket;
 use pocketmine\network\mcpe\protocol\LevelEventPacket;
+use pocketmine\network\mcpe\protocol\InventoryTransactionPacket;
 use pocketmine\network\mcpe\protocol\LoginPacket;
 use pocketmine\network\mcpe\protocol\ModalFormRequestPacket;
 use pocketmine\network\mcpe\protocol\MovePlayerPacket;
@@ -123,6 +124,7 @@ use quark\player\GameMode;
 use quark\player\Player;
 use quark\player\PlayerInfo;
 use quark\player\XboxLivePlayerInfo;
+use quark\pulse\internal\PulseHitTrace;
 use quark\pulse\internal\PulseNetwork;
 use quark\pulse\internal\PulseNetworkWork;
 use quark\pulse\internal\PulseZones;
@@ -233,6 +235,7 @@ class NetworkSession{
 	/** @phpstan-var \SplQueue<array{Promise<string>|string, list<Deferred<null>>, bool}> */
 	private \SplQueue $compressedQueue;
 	private bool $transportBackpressured = false;
+	private ?PulseHitTrace $hitTrace = null;
 	private bool $latencySensitiveFlushEnabled;
 	private bool $attackFeedbackFlushed = false;
 	private bool $syncingCombatAttributes = false;
@@ -828,6 +831,7 @@ class NetworkSession{
 		$scope = $pulse?->start() ?? 0;
 		$work = $network?->work;
 		$workToken = 0;
+		$hit = null;
 
 		try{
 			$handlerAction = $this->handlerActions[$packet::class] ?? PacketHandlerAction::DISCARD_WITH_DEBUG;
@@ -903,11 +907,15 @@ class NetworkSession{
 				$decodeZone?->stop($decodeZoneScope);
 			}
 
+			if($this->hitTrace !== null && $packet instanceof InventoryTransactionPacket && $this->hitTrace->begin($packet, $this->server->getTick())){
+				$hit = $this->hitTrace;
+			}
 			if(DataPacketReceiveEvent::hasHandlers()){
 				$work?->stage($workToken, PulseNetworkWork::RECEIVE_EVENT);
 				$ev = new DataPacketReceiveEvent($this, $packet);
 				$ev->call();
 				if($ev->isCancelled()){
+					$hit?->result("receive_cancelled");
 					if($network !== null && $window !== null){ $network->count($window, PulseNetwork::PLUGIN_CANCELLED); }
 					return;
 				}
@@ -928,6 +936,7 @@ class NetworkSession{
 				$handlerZone?->stop($handlerZoneScope);
 			}
 		}finally{
+			$hit?->finish($this);
 			$work?->leave($workToken);
 			$pulse?->stop($scope);
 		}
@@ -1263,6 +1272,31 @@ class NetworkSession{
 			$bytes += $size;
 		}
 		yield [self::encodeRawBatch($group, true), true];
+	}
+
+	/** @internal */
+	public function setHitTrace(?PulseHitTrace $trace) : void{
+		$this->hitTrace = $trace;
+	}
+
+	/** @internal */
+	public function getHitTrace() : ?PulseHitTrace{
+		return $this->hitTrace;
+	}
+
+	/**
+	 * @internal
+	 * @return array<string, bool|int|null>
+	 */
+	public function combatOutputState(bool $victim) : array{
+		return [
+			"ping_ms" => $this->getPing(),
+			"early_enabled" => $this->latencySensitiveFlushEnabled,
+			"role_used" => $victim ? $this->victimFeedbackFlushed : $this->attackFeedbackFlushed,
+			"buffered_packets" => count($this->sendBuffer),
+			"queued_batches" => $this->compressedQueue->count(),
+			"backpressured" => $this->transportBackpressured
+		];
 	}
 
 	/** One early batch per role per tick, in either hit order. */

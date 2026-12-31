@@ -442,6 +442,7 @@ class InGamePacketHandler extends PacketHandler{
 		try{
 			$this->inventoryManager->addRawPredictedSlotChanges($packet->trData->getActions());
 			if($this->session->isChangingDimension()){
+				$this->session->getHitTrace()?->result("dimension_change");
 				$this->inventoryManager->requestSyncAll();
 			}elseif($packet->trData instanceof NormalTransactionData){
 				$result = $this->handleNormalTransaction($packet->trData, $packet->requestId);
@@ -712,11 +713,13 @@ class InGamePacketHandler extends PacketHandler{
 		//TODO: HACK! We really shouldn't be keeping disconnected players (and generally flagged-for-despawn entities)
 		//in the world's entity table, but changing that is too risky for a hotfix. This workaround will do for now.
 		if($target === null || $target->isFlaggedForDespawn()){
+			$this->session->getHitTrace()?->result("target_unavailable");
 			return false;
 		}
 
 		self::validateClickPosition($data->getClickPosition());
 		if(!$this->selectHotbarSlot($data->getHotbarSlot())){
+			$this->session->getHitTrace()?->result("slot_rejected");
 			return true;
 		}
 

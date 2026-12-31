@@ -121,6 +121,39 @@ final class PulseIntegrationTest extends TestCase{
 		}
 	}
 
+	public function testHitTraceCommandStopsAndSavesWithoutStartingProfiler() : void{
+		DefaultPermissions::registerCorePermissions();
+		$root = sys_get_temp_dir() . "/hits-" . uniqid();
+		$paths = new \quark\FilesystemPaths($root, $root . "/plugins");
+		$server = self::createStub(Server::class);
+		$server->method("getFilesystemPaths")->willReturn($paths);
+		$player = TestCommandSender::closedPlayer(self::createStub(\quark\player\Player::class));
+		$session = (new \ReflectionClass(\quark\network\mcpe\NetworkSession::class))->newInstanceWithoutConstructor();
+		$player->method("getNetworkSession")->willReturn($session);
+		$server->method("getPlayerExact")->willReturn($player);
+		$sender = self::createStub(CommandSender::class);
+		$sender->method("getServer")->willReturn($server);
+		$sender->method("hasPermission")->willReturn(true);
+		$map = new SimpleCommandMap();
+		$map->dispatchParsed($sender, "pulse", ["hits", "Attacker"]);
+		self::assertNotNull($session->getHitTrace());
+		$map->dispatchParsed($sender, "pulse", ["hits"]);
+		self::assertNull($session->getHitTrace());
+		self::assertFalse(Pulse::isRecording());
+		$files = glob($paths->profiles() . "/hits_*.json");
+		self::assertIsArray($files);
+		try{
+			self::assertCount(1, $files);
+		}finally{
+			foreach($files as $file){
+				unlink($file);
+			}
+			rmdir($paths->profiles());
+			rmdir($root . "/diagnostics");
+			rmdir($root);
+		}
+	}
+
 	public function testCommandWorkflowAndReportMessageOrder() : void{
 		DefaultPermissions::registerCorePermissions();
 		$recorder = $this->recorder();
@@ -149,7 +182,8 @@ final class PulseIntegrationTest extends TestCase{
 		$messages->exchangeArray([]);
 		$map->dispatchParsed($sender, "pulse", ["help"]);
 		self::assertCount(1, $messages);
-		self::assertCount(5, explode("\n", $messages[0] ?? "", limit: PHP_INT_MAX));
+		self::assertCount(6, explode("\n", $messages[0] ?? "", limit: PHP_INT_MAX));
+		self::assertStringContainsString("/pulse hits", $messages[0] ?? "");
 		$map->dispatchParsed($sender, "pulse", ["start", "1m"]);
 		$session = $recorder->getSession();
 		self::assertNotNull($session);

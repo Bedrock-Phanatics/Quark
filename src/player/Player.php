@@ -2365,10 +2365,16 @@ class Player extends Human implements CommandSender, ChunkListener, IPlayer, Nev
 	 * @return bool whether the hit was accepted, even if its final damage was zero
 	 */
 	public function attackEntity(Entity $entity) : bool{
+		$trace = $this->networkSession?->getHitTrace();
+		if($trace !== null && !$trace->target($this, $entity, $entity instanceof Living ? $entity->attackTime : 0)){
+			$trace = null;
+		}
 		if(!$entity->isAlive()){
+			$trace?->result("dead");
 			return false;
 		}
 		if($entity instanceof ItemEntity || $entity instanceof Arrow){
+			$trace?->result("invalid_target");
 			$this->logger->debug("Attempted to attack non-attackable entity " . get_class($entity));
 			return false;
 		}
@@ -2378,9 +2384,11 @@ class Player extends Human implements CommandSender, ChunkListener, IPlayer, Nev
 
 		$ev = new EntityDamageByEntityEvent($this, $entity, EntityDamageEvent::CAUSE_ENTITY_ATTACK, $heldItem->getAttackPoints());
 		if(!$this->canInteractWithEntity($entity)){
+			$trace?->result("interaction_check");
 			$this->logger->debug("Cancelled attack of entity " . $entity->getId() . " due to not currently being interactable");
 			$ev->cancel();
 		}elseif($this->isSpectator() || ($entity instanceof Player && !$this->server->getConfigGroup()->getConfigBool(ServerProperties::PVP))){
+			$trace?->result("spectator_or_pvp");
 			$ev->cancel();
 		}
 
@@ -2406,6 +2414,7 @@ class Player extends Human implements CommandSender, ChunkListener, IPlayer, Nev
 		}
 
 		$entity->attack($ev);
+		$trace?->damage($entity, $ev);
 		$this->broadcastAnimation(new ArmSwingAnimation($this), $this->getViewers());
 
 		if($ev->isCancelled() && $entity instanceof Player && $ev->getModifier(EntityDamageEvent::MODIFIER_PREVIOUS_DAMAGE_COOLDOWN) < 0){

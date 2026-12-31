@@ -2,6 +2,22 @@
 
 Use `/pulse start [time]` to record, `/pulse status` to inspect metrics, and `/pulse stop` to stop and save a `.qpulse` report. `/pulse report` saves a snapshot while recording continues.
 
+## Investigating missed melee hits
+
+Run `/pulse hits "Attacker Name"` with the exact online name. Fight one opponent for 20–30 seconds, leave a pause between combos, then run `/pulse hits` to see counts and save `diagnostics/profiles/hits_*.json`. Both commands use `quark.command.pulse`. This works independently of the profiler. Only one attacker session is traced at a time. Collection ends after 60 seconds, 600 attempts or disconnect. Save before restarting, even if collection ended automatically.
+
+On Bifrost with Lumos recording enabled, use `/lumos record start "Attacker Name" combat+network 60` just before the Quark trace. Mark a bad exchange with `/lumos record mark "Attacker Name" miss`, then use `/lumos record stop "Attacker Name"` and check `/lumos record status` for drops. Compare the same exchange by attack order and pauses. A swing alone is not an attack transaction. Runtime IDs can be translated and the clocks have different origins.
+
+- Lumos `attack_result.cancelled` means the attack stopped upstream. A passed attack missing from Quark warrants checking recording gaps, proxy forwarding and pre-decode filters. Quark starts after decode, before packet-receive listeners.
+- `receive_cancelled`, `dimension_change`, `target_unavailable`, `slot_rejected`, `dead` and `invalid_target` narrow down failures before damage. `interaction_check` covers reach and facing. Eye-to-feet distance alone cannot reproduce the hitbox test.
+- `cancelled_with_cooldown` means a negative previous-damage modifier was present when the event was cancelled. Check `cooldown_ticks`, `no_damage_ticks` and plugin rules. `damage_cancelled` alone does not identify a plugin. An accepted zero-damage hit can still move the victim.
+- `at_us` is relative to `started_unix`. Both `decision_us` and `handler_us` run from decoded dispatch, through the target's attack method and through the whole packet handler respectively. Compare health and motion before and after. `damage` and `knockback` are event values.
+- A change in `role_used` from false to true means Quark attempted the early flush for that role. An already used role waits for ordinary flushing unless another flush intervenes. Check `buffered_packets`, `queued_batches` and `backpressured` on both sides. These are snapshots, not Iris acknowledgements or client display times. Record the victim's Lumos network profile too when investigating late motion.
+
+Keep captures private. They contain combat timing and runtime IDs. Remove reports when finished.
+
+## Profiler commands
+
 - Status includes session tick average, worst tick, and ticks exceeding the 50 ms budget. Recent p50, p95, and p99 use the latest 1,200 completed ticks, with the sample count displayed.
 - `/pulse top [1-10]` lists main-thread zones by self time, after a line summing self time by category. `/pulse spikes [1-10]` lists the slowest retained ticks above 50 ms with each tick's largest measured self cost and its top categories. Spike details retain the latest 32 spikes; status counts discarded spikes in the session total. Measured costs describe instrumented work and may not explain the entire stall.
 - Process CPU includes worker and other server threads. **100% means one fully occupied core**, so values can exceed 100%. Current, average, and peak refer to retained resource samples. CPU requires an interval of at least one second; shorter stop intervals still record memory but have unavailable CPU values. This avoids false spikes from coarse system counters. Known averages and peaks remain available when the final CPU sample is unavailable.

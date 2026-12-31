@@ -57,13 +57,16 @@ use quark\math\RayTraceResult;
 use quark\math\Vector2;
 use quark\math\Vector3;
 use quark\network\mcpe\handler\InGamePacketHandler;
+use quark\network\mcpe\handler\PacketHandlerInspector;
 use quark\network\mcpe\InventoryManager;
 use quark\network\mcpe\NetworkSession;
+use quark\network\mcpe\protocol\EncodedPacket;
 use quark\player\GameMode;
 use quark\player\Player;
 use quark\player\PlayerInventoryType;
 use quark\player\PlayerInventoryWindow;
 use quark\plugin\Plugin;
+use quark\pulse\internal\PulseHitTrace;
 use quark\pulse\internal\PulseZones;
 use quark\pulse\Pulse;
 use quark\Server;
@@ -160,6 +163,49 @@ final class CustomEquipmentTest extends TestCase{
 		$health = $this->victim->getHealth();
 		self::assertTrue($handler->handleInventoryTransaction(InventoryTransactionPacket::create(0, null, $data)));
 		self::assertSame($health, $this->victim->getHealth());
+	}
+
+	public function testMeleeTraceObservesDecodedAttemptsWithoutChangingHits() : void{
+		PulseZones::init();
+		$this->world->method("getEntity")->willReturnMap([[1, $this->attacker], [2, $this->victim]]);
+		$session = (new \ReflectionClass(NetworkSession::class))->newInstanceWithoutConstructor();
+		$this->attacker->connect($session);
+		$handler = new InGamePacketHandler($this->attacker, $session, $this->createMock(InventoryManager::class));
+		foreach([
+			"server" => $this->world->getServer(), "handler" => $handler,
+			"handlerActions" => PacketHandlerInspector::getHandlerActions($handler),
+			"latencySensitiveFlushEnabled" => true, "compressedQueue" => new \SplQueue()
+		] as $key => $value){
+			(new \ReflectionProperty(NetworkSession::class, $key))->setValue($session, $value);
+		}
+		$trace = new PulseHitTrace($session);
+		$session->setHitTrace($trace);
+		$attack = static function(int $slot) use ($session) : void{
+			$data = UseItemOnEntityTransactionData::new(
+				[], 2, UseItemOnEntityTransactionData::ACTION_ATTACK, $slot, HandSlot::MAINHAND,
+				ItemStackWrapper::legacy(ItemStack::null()), Vector3::zero(), Vector3::zero()
+			);
+			$session->handleDataPacket(EncodedPacket::encode(InventoryTransactionPacket::create(0, null, $data)));
+		};
+		$attack(9);
+		$attack(0);
+		$attack(0);
+		self::assertSame(19.0, $this->victim->getHealth());
+		self::assertSame(1, $this->victim->knockbacks);
+		$this->victim->resetAttackState();
+		$this->listen(static function(EntityDamageByEntityEvent $event) : void{ $event->cancel(); });
+		$attack(0);
+		$file = $trace->save(sys_get_temp_dir());
+		try{
+			self::assertNull($session->getHitTrace());
+			/** @var array{counts: array<string, int>, attempts: list<array{hp_after?: int}>} $report */
+			$report = json_decode((string) file_get_contents($file), true, flags: JSON_THROW_ON_ERROR);
+			self::assertSame(["slot_rejected" => 1, "accepted" => 1, "cancelled_with_cooldown" => 1, "damage_cancelled" => 1], $report["counts"]);
+			self::assertSame(19, $report["attempts"][1]["hp_after"] ?? null);
+			self::assertSame(20, $report["attempts"][3]["hp_after"] ?? null);
+		}finally{
+			unlink($file);
+		}
 	}
 
 	public function testAttackRunsOnceAndConsumesDurabilityOnce() : void{
