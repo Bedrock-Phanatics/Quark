@@ -290,8 +290,11 @@ class InGamePacketHandler extends PacketHandler{
 			return false;
 		}
 
+		if($this->forceMoveSync){
+			$this->lastPlayerAuthInputPosition = null;
+		}
 		$hasMoved = $this->lastPlayerAuthInputPosition === null || !$this->lastPlayerAuthInputPosition->equals($rawPos);
-		$newPos = $hasMoved || $this->forceMoveSync ? $rawPos->subtract(0, 1.62, 0)->round(4) : null;
+		$newPos = $hasMoved ? $rawPos->subtract(0, 1.62, 0)->round(4) : null;
 
 		if($newPos !== null && $this->forceMoveSync){
 			$curPos = $this->player->getLocation();
@@ -348,7 +351,7 @@ class InGamePacketHandler extends PacketHandler{
 			}
 		}
 
-		if($newPos !== null && $hasMoved && $this->player->processAuthMovement($newPos)){
+		if($newPos !== null && $this->player->processAuthMovement($newPos)){
 			$this->lastPlayerAuthInputPosition = $rawPos;
 		}
 

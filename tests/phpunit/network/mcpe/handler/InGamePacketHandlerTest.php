@@ -549,6 +549,24 @@ final class InGamePacketHandlerTest extends TestCase{
 		self::assertFalse($handler->forceMoveSync);
 	}
 
+	public function testShortTeleportInvalidatesCachedPositionEvenWhenAckIsRateLimited() : void{
+		$player = $this->player();
+		$player->method("getLocation")->willReturn(new Location(0.5, 0, 0, null, 0, 0));
+		$calls = 0;
+		$player->expects(self::exactly(3))->method("handleMovement")->willReturnCallback(static function() use ($player, &$calls) : void{
+			if(++$calls === 2){
+				new \ReflectionProperty(Player::class, "lastMovementAccepted")->setValue($player, false);
+			}
+		});
+		$handler = $this->handlerFor($player);
+		$packet = self::authInput(position: new Vector3(0, 1.62, 0));
+		$handler->handlePlayerAuthInput($packet);
+		$handler->forceMoveSync = true;
+		$handler->handlePlayerAuthInput($packet);
+		$handler->handlePlayerAuthInput($packet);
+		$handler->handlePlayerAuthInput($packet);
+	}
+
 	public function testRejectsNonFiniteMovement() : void{
 		$player = $this->player();
 		$player->expects(self::never())->method("handleMovement");
