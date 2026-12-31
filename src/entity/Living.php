@@ -58,6 +58,7 @@ use quark\item\Item;
 use quark\math\physics\Physics;
 use quark\math\Vector3;
 use quark\math\VoxelRayTrace;
+use quark\network\mcpe\CombatTrace;
 use quark\network\mcpe\EntityEventBroadcaster;
 use quark\network\mcpe\NetworkBroadcastUtils;
 use quark\player\Player;
@@ -229,6 +230,10 @@ abstract class Living extends Entity{
 
 	public function setAbsorption(float $absorption) : void{
 		$this->absorptionAttr->setValue($absorption);
+	}
+
+	protected function applyDamage(float $damage) : void{
+		$this->damageWithAbsorption($damage);
 	}
 
 	/**
@@ -427,24 +432,14 @@ abstract class Living extends Entity{
 	 * equipment.
 	 */
 	public function getArmorPoints() : int{
-		$total = 0;
-		foreach($this->armorInventory->getContents() as $item){
-			$total += $item->getDefensePoints();
-		}
-
-		return $total;
+		return $this->armorInventory->getDefensePoints();
 	}
 
 	/**
 	 * Returns the highest level of the specified enchantment on any armour piece that the entity is currently wearing.
 	 */
 	public function getHighestArmorEnchantmentLevel(Enchantment $enchantment) : int{
-		$result = 0;
-		foreach($this->armorInventory->getContents() as $item){
-			$result = max($result, $item->getEnchantmentLevel($enchantment));
-		}
-
-		return $result;
+		return $this->armorInventory->getHighestEnchantmentLevel($enchantment);
 	}
 
 	public function getArmorInventory() : ArmorInventory{
@@ -469,10 +464,14 @@ abstract class Living extends Entity{
 	 */
 	public function applyDamageModifiers(EntityDamageEvent $source) : void{
 		if($this->lastDamageCause !== null && $this->attackTime > 0){
-			if($this->lastDamageCause->getBaseDamage() >= $source->getBaseDamage()){
+			$previousBase = max($this->lastDamageCause->getOriginalBaseDamage(), $this->lastDamageCause->getBaseDamage());
+			if($previousBase >= $source->getBaseDamage()){
+				if(CombatTrace::$enabled && !$source->isCancelled() && ($trace = CombatTrace::hit($source)) !== null){
+					$trace->reason = "cooldown";
+				}
 				$source->cancel();
 			}
-			$source->setModifier(-$this->lastDamageCause->getBaseDamage(), EntityDamageEvent::MODIFIER_PREVIOUS_DAMAGE_COOLDOWN);
+			$source->setModifier(-$previousBase, EntityDamageEvent::MODIFIER_PREVIOUS_DAMAGE_COOLDOWN);
 		}
 		if($source->canBeReducedByArmor()){
 			//MCPE uses the same system as PC did pre-1.9
@@ -485,12 +484,7 @@ abstract class Living extends Entity{
 			$source->setModifier(-$source->getFinalDamage() * min(1, 0.2 * $resistance->getEffectLevel()), EntityDamageEvent::MODIFIER_RESISTANCE);
 		}
 
-		$totalEpf = 0;
-		foreach($this->armorInventory->getContents() as $item){
-			if($item instanceof Armor){
-				$totalEpf += $item->getEnchantmentProtectionFactor($source);
-			}
-		}
+		$totalEpf = $this->armorInventory->getEnchantmentProtectionFactor($source);
 		$source->setModifier(-$source->getFinalDamage() * min(ceil(min($totalEpf, 25) * (mt_rand(50, 100) / 100)), 20) * 0.04, EntityDamageEvent::MODIFIER_ARMOR_ENCHANTMENTS);
 
 		if($cause === EntityDamageEvent::CAUSE_FALLING_BLOCK && $this->armorInventory->getHelmet() instanceof Armor){
@@ -597,7 +591,11 @@ abstract class Living extends Entity{
 						$deltaX = $this->location->x - $e->location->x;
 						$deltaZ = $this->location->z - $e->location->z;
 					}
+					$before = CombatTrace::$enabled ? $this->motion : null;
 					$this->knockBack($deltaX, $deltaZ, $source->getKnockBack(), $source->getVerticalKnockBackLimit());
+					if($before !== null && ($trace = CombatTrace::hit($source)) !== null){
+						$trace->knockback = !$before->equals($this->motion);
+					}
 				}
 			}
 

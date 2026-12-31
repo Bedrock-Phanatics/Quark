@@ -523,6 +523,16 @@ final class InGamePacketHandlerTest extends TestCase{
 		}
 	}
 
+	public function testMovementOverrideDoesNotInheritPreviousRejection() : void{
+		$player = $this->player();
+		new \ReflectionProperty(Player::class, "lastMovementAccepted")->setValue($player, false);
+		$player->expects(self::once())->method("handleMovement");
+		$handler = $this->handlerFor($player);
+		$packet = self::authInput();
+		self::assertTrue($handler->handlePlayerAuthInput($packet));
+		self::assertTrue($handler->handlePlayerAuthInput($packet));
+	}
+
 	public function testRepeatedPositionStillChecksTeleportAndProcessesInput() : void{
 		$player = $this->player();
 		$player->method("getLocation")->willReturn(new Location(20, 0, 0, null, 0, 0));

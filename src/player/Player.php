@@ -125,6 +125,7 @@ use quark\lang\Language;
 use quark\lang\Translatable;
 use quark\math\collision\CollisionDataException;
 use quark\math\Vector3;
+use quark\network\mcpe\CombatTrace;
 use quark\network\mcpe\NetworkSession;
 use quark\npcdialogue\NpcDialogueSession;
 use quark\permission\DefaultPermissionNames;
@@ -305,6 +306,7 @@ class Player extends Human implements CommandSender, ChunkListener, IPlayer, Nev
 	protected array $hiddenPlayers = [];
 
 	protected float $moveRateLimit = 10 * self::MOVES_PER_TICK;
+	private bool $lastMovementAccepted = true;
 	protected ?float $lastMovementProcess = null;
 
 	protected int $inAirTicks = 0;
@@ -1704,6 +1706,14 @@ class Player extends Human implements CommandSender, ChunkListener, IPlayer, Nev
 		return $this->inAirTicks;
 	}
 
+	/** @internal */
+	final public function processAuthMovement(Vector3 $newPos) : bool{
+		// Overrides that skip parent::handleMovement() historically accepted the input.
+		$this->lastMovementAccepted = true;
+		$this->handleMovement($newPos);
+		return $this->lastMovementAccepted;
+	}
+
 	/**
 	 * Attempts to move the player to the given coordinates. Unless you have some particularly specialized logic, you
 	 * probably want to use teleport() instead of this.
@@ -1715,16 +1725,16 @@ class Player extends Human implements CommandSender, ChunkListener, IPlayer, Nev
 	public function handleMovement(Vector3 $newPos) : void{
 		$playerMoveScope = PulseZones::$playerMove->start();
 		try{
-			$this->actuallyHandleMovement($newPos);
+			$this->lastMovementAccepted = $this->actuallyHandleMovement($newPos);
 		}finally{
 			PulseZones::$playerMove->stop($playerMoveScope);
 		}
 	}
 
-	private function actuallyHandleMovement(Vector3 $newPos) : void{
+	private function actuallyHandleMovement(Vector3 $newPos) : bool{
 		$this->moveRateLimit--;
 		if($this->moveRateLimit < 0){
-			return;
+			return false;
 		}
 
 		$oldPos = $this->location;
@@ -1770,6 +1780,7 @@ class Player extends Human implements CommandSender, ChunkListener, IPlayer, Nev
 		if($revert){
 			$this->revertMovement($oldPos);
 		}
+		return !$revert;
 	}
 
 	/**
@@ -2352,13 +2363,16 @@ class Player extends Human implements CommandSender, ChunkListener, IPlayer, Nev
 	 * Attacks the given entity with the currently-held item.
 	 * TODO: move this up the class hierarchy
 	 *
-	 * @return bool if the entity was dealt damage
+	 * @return bool whether the hit was accepted, even if its final damage was zero
 	 */
 	public function attackEntity(Entity $entity) : bool{
+		$trace = CombatTrace::$enabled ? new CombatTrace($this, $entity) : null;
 		if(!$entity->isAlive()){
+			$trace?->finish("dead");
 			return false;
 		}
 		if($entity instanceof ItemEntity || $entity instanceof Arrow){
+			$trace?->finish("invalid");
 			$this->logger->debug("Attempted to attack non-attackable entity " . get_class($entity));
 			return false;
 		}
@@ -2367,7 +2381,8 @@ class Player extends Human implements CommandSender, ChunkListener, IPlayer, Nev
 		$oldItem = clone $heldItem;
 
 		$ev = new EntityDamageByEntityEvent($this, $entity, EntityDamageEvent::CAUSE_ENTITY_ATTACK, $heldItem->getAttackPoints());
-		if(!$this->canInteractWithEntity($entity)){
+		$reach = $this->canInteractWithEntity($entity);
+		if(!$reach){
 			$this->logger->debug("Cancelled attack of entity " . $entity->getId() . " due to not currently being interactable");
 			$ev->cancel();
 		}elseif($this->isSpectator() || ($entity instanceof Player && !$this->server->getConfigGroup()->getConfigBool(ServerProperties::PVP))){
@@ -2395,9 +2410,13 @@ class Player extends Human implements CommandSender, ChunkListener, IPlayer, Nev
 			$ev->setModifier($ev->getFinalDamage() / 2, EntityDamageEvent::MODIFIER_CRITICAL);
 		}
 
+		$trace?->track($ev, $reach);
 		$entity->attack($ev);
 		$this->broadcastAnimation(new ArmSwingAnimation($this), $this->getViewers());
 
+		if($trace !== null && $ev->isCancelled()){
+			$trace->finish($trace->reason, $ev);
+		}
 		if($ev->isCancelled() && $entity instanceof Player && $ev->getModifier(EntityDamageEvent::MODIFIER_PREVIOUS_DAMAGE_COOLDOWN) < 0){
 			return false;
 		}
@@ -2431,13 +2450,12 @@ class Player extends Human implements CommandSender, ChunkListener, IPlayer, Nev
 			$this->hungerManager->exhaust(0.1, EntityExhaustEvent::CAUSE_ATTACK);
 		}
 
-		if($ev->getFinalDamage() > 0){
-			//Include all synchronous hit effects in the early batch.
-			$this->networkSession?->flushLatencySensitiveOutput();
-			if($entity instanceof Player && $entity !== $this){
-				$entity->networkSession?->flushLatencySensitiveOutput(true);
-			}
+		// An accepted hit can apply knockback and hurt animation even at zero damage.
+		$this->networkSession?->flushLatencySensitiveOutput();
+		if($entity instanceof Player && $entity !== $this){
+			$entity->networkSession?->flushLatencySensitiveOutput(true);
 		}
+		$trace?->finish("accepted", $ev, $this->networkSession, $entity instanceof Player && $entity !== $this ? $entity->networkSession : null);
 
 		return true;
 	}

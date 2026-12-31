@@ -100,6 +100,7 @@ use quark\item\WrittenBook;
 use quark\math\Facing;
 use quark\math\Vector3;
 use quark\network\FilterNoisyPacketException;
+use quark\network\mcpe\CombatTrace;
 use quark\network\mcpe\convert\ItemTranslator;
 use quark\network\mcpe\InventoryManager;
 use quark\network\mcpe\NetworkSession;
@@ -290,6 +291,9 @@ class InGamePacketHandler extends PacketHandler{
 			return false;
 		}
 
+		if(CombatTrace::$enabled){
+			CombatTrace::input($this->player);
+		}
 		$hasMoved = $this->lastPlayerAuthInputPosition === null || !$this->lastPlayerAuthInputPosition->equals($rawPos);
 		$newPos = $hasMoved || $this->forceMoveSync ? $rawPos->subtract(0, 1.62, 0)->round(4) : null;
 
@@ -348,10 +352,8 @@ class InGamePacketHandler extends PacketHandler{
 			}
 		}
 
-		if($newPos !== null && $hasMoved){
+		if($newPos !== null && $hasMoved && $this->player->processAuthMovement($newPos)){
 			$this->lastPlayerAuthInputPosition = $rawPos;
-			//TODO: this packet has WAYYYYY more useful information that we're not using
-			$this->player->handleMovement($newPos);
 		}
 
 		$packetHandled = true;

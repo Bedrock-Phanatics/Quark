@@ -24,11 +24,14 @@ declare(strict_types=1);
 namespace quark\inventory;
 
 use quark\block\BlockTypeIds;
+use quark\event\entity\EntityDamageEvent;
 use quark\inventory\transaction\action\validator\CallbackSlotValidator;
 use quark\inventory\transaction\TransactionValidationException;
 use quark\item\Armor;
+use quark\item\enchantment\Enchantment;
 use quark\item\Item;
 use quark\item\ItemBlock;
+use function max;
 
 class ArmorInventory extends SimpleInventory{
 	public const SLOT_HEAD = 0;
@@ -40,6 +43,33 @@ class ArmorInventory extends SimpleInventory{
 		parent::__construct(4);
 
 		$this->validators->add(new CallbackSlotValidator(self::validate(...)));
+	}
+
+	// Return only scalar totals. Public item access must still return defensive copies.
+	public function getDefensePoints() : int{
+		$total = 0;
+		foreach($this->slots as $item){
+			$total += $item?->getDefensePoints() ?? 0;
+		}
+		return $total;
+	}
+
+	public function getHighestEnchantmentLevel(Enchantment $enchantment) : int{
+		$highest = 0;
+		foreach($this->slots as $item){
+			$highest = max($highest, $item?->getEnchantmentLevel($enchantment) ?? 0);
+		}
+		return $highest;
+	}
+
+	public function getEnchantmentProtectionFactor(EntityDamageEvent $source) : int{
+		$total = 0;
+		foreach($this->slots as $item){
+			if($item instanceof Armor){
+				$total += $item->getEnchantmentProtectionFactor($source);
+			}
+		}
+		return $total;
 	}
 
 	public function getHelmet() : Item{

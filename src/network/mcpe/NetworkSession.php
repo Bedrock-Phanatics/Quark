@@ -234,9 +234,10 @@ class NetworkSession{
 	private \SplQueue $compressedQueue;
 	private bool $transportBackpressured = false;
 	private bool $latencySensitiveFlushEnabled;
-	private bool $attackFeedbackFlushed = false;
+	private const int MAX_FEEDBACK_FLUSHES_PER_ROLE = 4;
+	private int $attackFeedbackFlushes = 0;
 	private bool $syncingCombatAttributes = false;
-	private bool $victimFeedbackFlushed = false;
+	private int $victimFeedbackFlushes = 0;
 	private bool $commandSyncPending = false;
 	/** @phpstan-var array<string, int> */
 	private array $softEnumVersions = [];
@@ -1265,12 +1266,12 @@ class NetworkSession{
 		yield [self::encodeRawBatch($group, true), true];
 	}
 
-	/** One early batch per role per tick, in either hit order. */
+	/** Bound early batches independently for each side of a hit trade. */
 	public function flushLatencySensitiveOutput(bool $synchronizePlayerAttributes = false) : void{
 		if(!$this->latencySensitiveFlushEnabled || !$this->connected || $this->syncingCombatAttributes){
 			return;
 		}
-		if($synchronizePlayerAttributes ? $this->victimFeedbackFlushed : $this->attackFeedbackFlushed){
+		if(($synchronizePlayerAttributes ? $this->victimFeedbackFlushes : $this->attackFeedbackFlushes) >= self::MAX_FEEDBACK_FLUSHES_PER_ROLE){
 			return;
 		}
 
@@ -1288,11 +1289,14 @@ class NetworkSession{
 		}
 
 		if($synchronizePlayerAttributes){
-			$this->victimFeedbackFlushed = true;
+			++$this->victimFeedbackFlushes;
 		}else{
-			$this->attackFeedbackFlushed = true;
+			++$this->attackFeedbackFlushes;
 		}
 		$this->flushGamePacketQueue();
+		if(CombatTrace::$enabled){
+			CombatTrace::flushed($this);
+		}
 	}
 
 	private function synchronizePlayerAttributes() : void{
@@ -2367,7 +2371,7 @@ class NetworkSession{
 	}
 
 	public function tick() : void{
-		$this->attackFeedbackFlushed = $this->victimFeedbackFlushed = false;
+		$this->attackFeedbackFlushes = $this->victimFeedbackFlushes = 0;
 		if(!$this->isConnected()){
 			$this->dispose();
 			return;

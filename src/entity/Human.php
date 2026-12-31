@@ -459,7 +459,8 @@ class Human extends Living implements ProjectileSource, InventoryHolder{
 		if($type !== EntityDamageEvent::CAUSE_SUICIDE && $type !== EntityDamageEvent::CAUSE_VOID
 			&& ($this->getMainHandItem() instanceof Totem || $this->getOffHandItem() instanceof Totem)){
 
-			$compensation = $this->getHealth() - $source->getFinalDamage() - 1;
+			$effectiveHealth = $this->getHealth() + $this->getAbsorption();
+			$compensation = $effectiveHealth - $source->getFinalDamage() - 1;
 			if($compensation <= -1){
 				$source->setModifier($compensation, EntityDamageEvent::MODIFIER_TOTEM);
 			}

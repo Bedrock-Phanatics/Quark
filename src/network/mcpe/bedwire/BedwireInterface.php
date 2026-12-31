@@ -33,6 +33,7 @@ use pocketmine\network\mcpe\protocol\types\SCTPRecoveryProfile;
 use quark\lang\KnownTranslationFactory;
 use quark\lang\Translatable;
 use quark\network\AdvancedNetworkInterface;
+use quark\network\BufferedNetworkInterface;
 use quark\network\mcpe\compression\Compressor;
 use quark\network\mcpe\convert\TypeConverter;
 use quark\network\mcpe\EntityEventBroadcaster;
@@ -67,7 +68,7 @@ use const PHP_INT_MAX;
  * Serves players over NetherNet through ext-bedwire. Its network thread does signaling, WebRTC, batching,
  * compression and login verification, so sessions here only see whole, decompressed game packets.
  */
-final class BedwireInterface implements AdvancedNetworkInterface{
+final class BedwireInterface implements AdvancedNetworkInterface, BufferedNetworkInterface{
 
 	private const int EVENTS_PER_TICK = 4096;
 	/** The command ring is shared, so a full one only means the network thread is behind, not that a client is slow. */
@@ -155,7 +156,7 @@ final class BedwireInterface implements AdvancedNetworkInterface{
 			$sleeperEntry = $this->server->getTickSleeper()->addNotifier(function() : void{
 				$scope = PulseZones::$connection->start();
 				try{
-					$this->processEvents();
+					$this->processPendingInput();
 				}finally{
 					PulseZones::$connection->stop($scope);
 				}
@@ -216,7 +217,7 @@ final class BedwireInterface implements AdvancedNetworkInterface{
 		if(!$bedwire->isRunning()){
 			throw new \RuntimeException("Bedwire stopped unexpectedly");
 		}
-		$this->processEvents();
+		$this->processPendingInput();
 		if($this->bedwire !== $bedwire){
 			return;
 		}
@@ -251,7 +252,7 @@ final class BedwireInterface implements AdvancedNetworkInterface{
 		}
 	}
 
-	private function processEvents() : void{
+	public function processPendingInput() : void{
 		$bedwire = $this->bedwire;
 		if($bedwire === null || $this->shuttingDown || $this->dispatchingEvents || $this->flushingDeferred){
 			return;

@@ -8,12 +8,12 @@ use Iris\Server as Listener;
 use pocketmine\network\mcpe\protocol\types\CompressionAlgorithm;
 use pocketmine\snooze\SleeperNotifier;
 use quark\lang\KnownTranslationFactory;
+use quark\network\BufferedNetworkInterface;
 use quark\network\mcpe\compression\NativeCompressor;
 use quark\network\mcpe\convert\TypeConverter;
 use quark\network\mcpe\EntityEventBroadcaster;
 use quark\network\mcpe\NetworkSession;
 use quark\network\mcpe\PacketBroadcaster;
-use quark\network\NetworkInterface;
 use quark\network\NetworkInterfaceStartException;
 use quark\network\PacketHandlingException;
 use quark\Server;
@@ -25,7 +25,7 @@ use function strlen;
 /**
  * @internal
  */
-final class IrisInterface implements NetworkInterface{
+final class IrisInterface implements BufferedNetworkInterface{
 	private const EVENTS_PER_TICK = 4096;
 	private const MAX_DEFERRED_BYTES = 64 * 1024 * 1024;
 	private const MAX_SESSION_BYTES = 8 * 1024 * 1024;
@@ -40,6 +40,7 @@ final class IrisInterface implements NetworkInterface{
 	private bool $dispatching = false;
 	private SleeperNotifier $notifier;
 	private bool $flushPending = false;
+	private int $eventTick = -1;
 	private int $events = 0;
 
 	/** @var array<int, array{string, int}> */
@@ -116,13 +117,25 @@ final class IrisInterface implements NetworkInterface{
 				$this->abort($id);
 			}
 		}
-		$resume = $this->events >= self::EVENTS_PER_TICK;
-		$this->events = 0;
-		$this->process($resume);
+		$this->process();
 	}
 
-	private function process(bool $resume = false) : void{
-		if(!$this->running || $this->dispatching || $this->events >= self::EVENTS_PER_TICK){
+	public function processPendingInput() : void{
+		if($this->sessions !== []){
+			$this->process();
+		}
+	}
+
+	private function process() : void{
+		if(!$this->running || $this->dispatching){
+			return;
+		}
+		$tick = $this->server->getTick();
+		$resume = $this->events >= self::EVENTS_PER_TICK;
+		if($this->eventTick !== $tick){
+			$this->eventTick = $tick;
+			$this->events = 0;
+		}elseif($resume){
 			return;
 		}
 		$this->dispatching = true;
