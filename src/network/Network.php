@@ -97,15 +97,6 @@ class Network{
 		return $this->sessionManager->getValidSessionCount();
 	}
 
-	/** @internal Leave session ticks and outbound queue maintenance at the end of the tick. */
-	public function processPendingInput() : void{
-		foreach($this->interfaces as $interface){
-			if($interface instanceof BufferedNetworkInterface){
-				$interface->processPendingInput();
-			}
-		}
-	}
-
 	public function tick() : void{
 		foreach($this->interfaces as $interface){
 			$interface->tick();

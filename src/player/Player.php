@@ -125,7 +125,6 @@ use quark\lang\Language;
 use quark\lang\Translatable;
 use quark\math\collision\CollisionDataException;
 use quark\math\Vector3;
-use quark\network\mcpe\CombatTrace;
 use quark\network\mcpe\NetworkSession;
 use quark\npcdialogue\NpcDialogueSession;
 use quark\permission\DefaultPermissionNames;
@@ -2366,13 +2365,10 @@ class Player extends Human implements CommandSender, ChunkListener, IPlayer, Nev
 	 * @return bool whether the hit was accepted, even if its final damage was zero
 	 */
 	public function attackEntity(Entity $entity) : bool{
-		$trace = CombatTrace::$enabled ? new CombatTrace($this, $entity) : null;
 		if(!$entity->isAlive()){
-			$trace?->finish("dead");
 			return false;
 		}
 		if($entity instanceof ItemEntity || $entity instanceof Arrow){
-			$trace?->finish("invalid");
 			$this->logger->debug("Attempted to attack non-attackable entity " . get_class($entity));
 			return false;
 		}
@@ -2381,8 +2377,7 @@ class Player extends Human implements CommandSender, ChunkListener, IPlayer, Nev
 		$oldItem = clone $heldItem;
 
 		$ev = new EntityDamageByEntityEvent($this, $entity, EntityDamageEvent::CAUSE_ENTITY_ATTACK, $heldItem->getAttackPoints());
-		$reach = $this->canInteractWithEntity($entity);
-		if(!$reach){
+		if(!$this->canInteractWithEntity($entity)){
 			$this->logger->debug("Cancelled attack of entity " . $entity->getId() . " due to not currently being interactable");
 			$ev->cancel();
 		}elseif($this->isSpectator() || ($entity instanceof Player && !$this->server->getConfigGroup()->getConfigBool(ServerProperties::PVP))){
@@ -2410,13 +2405,9 @@ class Player extends Human implements CommandSender, ChunkListener, IPlayer, Nev
 			$ev->setModifier($ev->getFinalDamage() / 2, EntityDamageEvent::MODIFIER_CRITICAL);
 		}
 
-		$trace?->track($ev, $reach);
 		$entity->attack($ev);
 		$this->broadcastAnimation(new ArmSwingAnimation($this), $this->getViewers());
 
-		if($trace !== null && $ev->isCancelled()){
-			$trace->finish($trace->reason, $ev);
-		}
 		if($ev->isCancelled() && $entity instanceof Player && $ev->getModifier(EntityDamageEvent::MODIFIER_PREVIOUS_DAMAGE_COOLDOWN) < 0){
 			return false;
 		}
@@ -2455,7 +2446,6 @@ class Player extends Human implements CommandSender, ChunkListener, IPlayer, Nev
 		if($entity instanceof Player && $entity !== $this){
 			$entity->networkSession?->flushLatencySensitiveOutput(true);
 		}
-		$trace?->finish("accepted", $ev, $this->networkSession, $entity instanceof Player && $entity !== $this ? $entity->networkSession : null);
 
 		return true;
 	}

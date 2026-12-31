@@ -58,7 +58,6 @@ use quark\item\Item;
 use quark\math\physics\Physics;
 use quark\math\Vector3;
 use quark\math\VoxelRayTrace;
-use quark\network\mcpe\CombatTrace;
 use quark\network\mcpe\EntityEventBroadcaster;
 use quark\network\mcpe\NetworkBroadcastUtils;
 use quark\player\Player;
@@ -464,14 +463,10 @@ abstract class Living extends Entity{
 	 */
 	public function applyDamageModifiers(EntityDamageEvent $source) : void{
 		if($this->lastDamageCause !== null && $this->attackTime > 0){
-			$previousBase = max($this->lastDamageCause->getOriginalBaseDamage(), $this->lastDamageCause->getBaseDamage());
-			if($previousBase >= $source->getBaseDamage()){
-				if(CombatTrace::$enabled && !$source->isCancelled() && ($trace = CombatTrace::hit($source)) !== null){
-					$trace->reason = "cooldown";
-				}
+			if($this->lastDamageCause->getBaseDamage() >= $source->getBaseDamage()){
 				$source->cancel();
 			}
-			$source->setModifier(-$previousBase, EntityDamageEvent::MODIFIER_PREVIOUS_DAMAGE_COOLDOWN);
+			$source->setModifier(-$this->lastDamageCause->getBaseDamage(), EntityDamageEvent::MODIFIER_PREVIOUS_DAMAGE_COOLDOWN);
 		}
 		if($source->canBeReducedByArmor()){
 			//MCPE uses the same system as PC did pre-1.9
@@ -591,11 +586,7 @@ abstract class Living extends Entity{
 						$deltaX = $this->location->x - $e->location->x;
 						$deltaZ = $this->location->z - $e->location->z;
 					}
-					$before = CombatTrace::$enabled ? $this->motion : null;
 					$this->knockBack($deltaX, $deltaZ, $source->getKnockBack(), $source->getVerticalKnockBackLimit());
-					if($before !== null && ($trace = CombatTrace::hit($source)) !== null){
-						$trace->knockback = !$before->equals($this->motion);
-					}
 				}
 			}
 

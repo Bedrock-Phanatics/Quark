@@ -13,7 +13,6 @@ use pocketmine\network\mcpe\protocol\NetworkStackLatencyPacket;
 use pocketmine\network\mcpe\protocol\ProtocolInfo;
 use pocketmine\network\mcpe\protocol\RequestNetworkSettingsPacket;
 use pocketmine\network\mcpe\protocol\types\CompressionAlgorithm;
-use pocketmine\snooze\SleeperHandler;
 use quark\entity\Attribute;
 use quark\entity\AttributeMap;
 use quark\entity\Entity;
@@ -22,20 +21,12 @@ use quark\network\mcpe\compression\NativeCompressor;
 use quark\network\mcpe\handler\SessionStartPacketHandler;
 use quark\network\mcpe\iris\IrisIdentityKey;
 use quark\network\mcpe\iris\IrisInterface;
-use quark\network\mcpe\iris\IrisWakeupThread;
-use quark\network\Network;
 use quark\network\PacketHandlingException;
 use quark\network\TransportIdentityException;
 use quark\player\Player;
-use quark\plugin\PluginManager;
-use quark\pulse\internal\PulseRecorder;
 use quark\pulse\internal\PulseZones;
-use quark\scheduler\AsyncPool;
-use quark\Server;
-use quark\world\WorldManager;
 use Vow\Deferred;
 use function array_fill;
-use function array_map;
 use function array_slice;
 use function base64_decode;
 use function bin2hex;
@@ -61,7 +52,6 @@ use function stream_socket_client;
 use function strlen;
 use function substr;
 use function sys_get_temp_dir;
-use function time;
 use const OPENSSL_ALGO_SHA384;
 use const OPENSSL_KEYTYPE_EC;
 use const PHP_OS_FAMILY;
@@ -178,14 +168,11 @@ final class IrisTransportTest extends TestCase{
 
 	#[TestWith([true])]
 	#[TestWith([false])]
-	public function testHitTradeFlushesUpToFourTimesPerRole(bool $attackFirst) : void{
+	public function testHitTradeFlushesOncePerRole(bool $attackFirst) : void{
 		PulseZones::init();
 		$session = (new \ReflectionClass(NetworkSession::class))->newInstanceWithoutConstructor();
 		$sender = $this->createMock(PacketSender::class);
-		$sent = [];
-		$sender->expects(self::exactly(10))->method("send")->willReturnCallback(static function(string $batch) use (&$sent) : void{
-			$sent[] = $batch;
-		});
+		$sender->expects(self::exactly(2))->method("send");
 		(new \ReflectionProperty(NetworkSession::class, "sender"))->setValue($session, $sender);
 		(new \ReflectionProperty(NetworkSession::class, "compressedQueue"))->setValue($session, new \SplQueue());
 		$enabled = new \ReflectionProperty(NetworkSession::class, "latencySensitiveFlushEnabled");
@@ -223,29 +210,10 @@ final class IrisTransportTest extends TestCase{
 			$session->flushLatencySensitiveOutput();
 			self::assertSame([], $buffer->getValue($session));
 		}
-		$health->markSynchronized();
-		$expected = $attackFirst ? ["attack", "motion"] : ["motion", "counterattack"];
-		for($i = 2; $i <= 4; ++$i){
-			foreach([false, true] as $victim){
-				$packet = ($victim ? "motion" : "attack") . $i;
-				$expected[] = $packet;
-				$buffer->setValue($session, [$packet]);
-				$session->flushLatencySensitiveOutput($victim);
-				self::assertSame([], $buffer->getValue($session));
-			}
-		}
-		self::assertSame(array_map(static fn(string $packet) => NetworkSession::encodeBatch([$packet]), $expected), $sent);
 		$buffer->setValue($session, ["later"]);
 		$session->flushLatencySensitiveOutput(true);
 		$session->flushLatencySensitiveOutput();
 		self::assertSame(["later"], $buffer->getValue($session));
-		(new \ReflectionProperty(NetworkSession::class, "connectTime"))->setValue($session, time());
-		$session->tick();
-		$session->flushLatencySensitiveOutput();
-		$buffer->setValue($session, ["next"]);
-		$session->flushLatencySensitiveOutput(true);
-		self::assertSame([], $buffer->getValue($session));
-		self::assertSame([NetworkSession::encodeBatch(["later"]), NetworkSession::encodeBatch(["next"])], array_slice($sent, 8));
 	}
 
 	#[TestWith([false])]
@@ -262,13 +230,12 @@ final class IrisTransportTest extends TestCase{
 			$peer = stream_socket_client("unix://" . $path);
 			self::assertIsResource($peer);
 			$preface = "IRIS\x01\x01\x00\x00" . pack("N", 2 << 20);
-			fwrite($peer, $preface);
+			fwrite($peer, $preface . pack("N", 1) . "a" . pack("N", 1) . "b");
 			$listener->poll();
 			$open = $listener->next();
 			self::assertNotNull($open);
 			self::assertSame(1, $open[0]);
 			$id = $open[1];
-			fwrite($peer, pack("N", 1) . "a" . pack("N", 1) . "b");
 			stream_set_blocking($peer, false);
 			$interface = (new \ReflectionClass(IrisInterface::class))->newInstanceWithoutConstructor();
 			$session = $this->createMock(NetworkSession::class);
@@ -289,124 +256,10 @@ final class IrisTransportTest extends TestCase{
 					self::assertSame($expected, stream_get_contents($peer, strlen($expected)));
 				}
 			});
-			(new \ReflectionProperty(IrisInterface::class, "server"))->setValue($interface, self::createStub(Server::class));
 			(new \ReflectionProperty(IrisInterface::class, "listener"))->setValue($interface, $listener);
 			(new \ReflectionProperty(IrisInterface::class, "running"))->setValue($interface, true);
 			(new \ReflectionProperty(IrisInterface::class, "sessions"))->setValue($interface, [$id => $session]);
-			$interface->processPendingInput();
-		}finally{
-			if(isset($peer) && is_resource($peer)){
-				fclose($peer);
-			}
-			if(isset($listener)){
-				$listener->shutdown();
-			}
-			\quark\utils\Filesystem::recursiveUnlink($dir);
-		}
-	}
-
-	public function testPreWorldInputAndTickShareEventBudget() : void{
-		if(!extension_loaded("iris") || PHP_OS_FAMILY !== "Linux"){
-			self::markTestSkipped("Requires ext-iris");
-		}
-		$dir = sys_get_temp_dir() . "/quark-" . bin2hex(random_bytes(8));
-		self::assertTrue(mkdir($dir, 0700));
-		try{
-			$path = $dir . "/socket";
-			$listener = new \Iris\Server($path, 0, 1);
-			$peer = stream_socket_client("unix://" . $path);
-			self::assertIsResource($peer);
-			fwrite($peer, "IRIS\x01\x01\x00\x00" . pack("N", 2 << 20));
-			$listener->poll();
-			$open = $listener->next();
-			self::assertNotNull($open);
-			$server = new \ReflectionClass(Server::class)->newInstanceWithoutConstructor();
-			$interface = new \ReflectionClass(IrisInterface::class)->newInstanceWithoutConstructor();
-			$thread = new IrisWakeupThread($listener->fd(), new SleeperHandler()->addNotifier(static function() : void{}));
-			$thread->setClassLoaders([]);
-			self::assertTrue($thread->start());
-			$session = $this->createMock(NetworkSession::class);
-			$counter = new class{
-				public int $received = 0;
-			};
-			$session->method("handleEncoded")->willReturnCallback(static function() use ($counter) : void{
-				++$counter->received;
-			});
-			foreach(["server" => $server, "listener" => $listener, "running" => true, "thread" => $thread, "sessions" => [$open[1] => $session]] as $name => $value){
-				new \ReflectionProperty(IrisInterface::class, $name)->setValue($interface, $value);
-			}
-
-			$frame = pack("N", 1) . "x";
-			fwrite($peer, str_repeat($frame, 4095));
-			// Native polls return at most 256 frames per connection.
-			for($i = 0; $i < 16; ++$i){
-				$interface->processPendingInput();
-			}
-			self::assertSame(4095, $counter->received);
-			fwrite($peer, $frame . $frame);
-			$interface->tick();
-			self::assertSame(4096, $counter->received);
-			new \ReflectionProperty(Server::class, "tickCounter")->setValue($server, 1);
-			$interface->processPendingInput();
-			self::assertSame(4097, $counter->received);
-		}finally{
-			if(isset($thread)){
-				$thread->quit();
-			}
-			if(isset($peer) && is_resource($peer)){
-				fclose($peer);
-			}
-			if(isset($listener)){
-				$listener->shutdown();
-			}
-			\quark\utils\Filesystem::recursiveUnlink($dir);
-		}
-	}
-
-	public function testSchedulerInputIsProcessedBeforeWorldTick() : void{
-		if(!extension_loaded("iris") || PHP_OS_FAMILY !== "Linux"){
-			self::markTestSkipped("Requires ext-iris");
-		}
-		PulseZones::init();
-		$dir = sys_get_temp_dir() . "/quark-" . bin2hex(random_bytes(8));
-		self::assertTrue(mkdir($dir, 0700));
-		try{
-			$path = $dir . "/socket";
-			$listener = new \Iris\Server($path, 0, 1);
-			$peer = stream_socket_client("unix://" . $path);
-			self::assertIsResource($peer);
-			fwrite($peer, "IRIS\x01\x01\x00\x00" . pack("N", 2 << 20));
-			$listener->poll();
-			$open = $listener->next();
-			self::assertNotNull($open);
-			$server = new \ReflectionClass(Server::class)->newInstanceWithoutConstructor();
-			$network = new Network($this->createMock(\Logger::class));
-			$interface = new \ReflectionClass(IrisInterface::class)->newInstanceWithoutConstructor();
-			$session = $this->createMock(NetworkSession::class);
-			$received = [];
-			$session->expects(self::once())->method("handleEncoded")->willReturnCallback(static function(string $input) use (&$received) : void{
-				$received[] = $input;
-			});
-			(new \ReflectionProperty(IrisInterface::class, "server"))->setValue($interface, $server);
-			(new \ReflectionProperty(IrisInterface::class, "listener"))->setValue($interface, $listener);
-			(new \ReflectionProperty(IrisInterface::class, "running"))->setValue($interface, true);
-			(new \ReflectionProperty(IrisInterface::class, "sessions"))->setValue($interface, [$open[1] => $session]);
-			(new \ReflectionProperty(Network::class, "interfaces"))->setValue($network, [$interface]);
-			$plugins = $this->createMock(PluginManager::class);
-			$plugins->expects(self::once())->method("tickSchedulers")->willReturnCallback(static function() use ($peer) : void{
-				fwrite($peer, pack("N", 4) . "move");
-			});
-			$pool = $this->createMock(AsyncPool::class);
-			$worlds = $this->createMock(WorldManager::class);
-			$worlds->expects(self::once())->method("tick")->with(1)->willReturnCallback(static function() use (&$received) : void{
-				self::assertSame(["move"], $received);
-				throw new \RuntimeException("world tick reached");
-			});
-			foreach(["network" => $network, "pluginManager" => $plugins, "asyncPool" => $pool, "worldManager" => $worlds, "pulse" => new PulseRecorder($pool)] as $name => $value){
-				(new \ReflectionProperty(Server::class, $name))->setValue($server, $value);
-			}
-			$this->expectExceptionMessage("world tick reached");
-			(new \ReflectionMethod(Server::class, "tick"))->invoke($server);
+			(new \ReflectionMethod(IrisInterface::class, "process"))->invoke($interface, true);
 		}finally{
 			if(isset($peer) && is_resource($peer)){
 				fclose($peer);

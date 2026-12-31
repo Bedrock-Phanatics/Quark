@@ -61,7 +61,6 @@ use quark\math\physics\Physics;
 use quark\math\Vector2;
 use quark\math\Vector3;
 use quark\math\VectorMath;
-use quark\network\mcpe\CombatTrace;
 use quark\network\mcpe\EntityEventBroadcaster;
 use quark\network\mcpe\NetworkBroadcastUtils;
 use quark\network\mcpe\protocol\EncodedPacket;
@@ -891,9 +890,6 @@ abstract class Entity{
 
 	protected function broadcastMovement(bool $teleport = false) : void{
 		$this->sendMovementPackets([$this->movementPacket($teleport)], $teleport);
-		if(CombatTrace::$enabled){
-			CombatTrace::broadcast($this);
-		}
 	}
 
 	protected function broadcastMotion() : void{

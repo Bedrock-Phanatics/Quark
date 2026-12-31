@@ -56,11 +56,9 @@ use quark\math\AxisAlignedBB;
 use quark\math\RayTraceResult;
 use quark\math\Vector2;
 use quark\math\Vector3;
-use quark\network\mcpe\CombatTrace;
 use quark\network\mcpe\handler\InGamePacketHandler;
 use quark\network\mcpe\InventoryManager;
 use quark\network\mcpe\NetworkSession;
-use quark\network\mcpe\PacketSender;
 use quark\player\GameMode;
 use quark\player\Player;
 use quark\player\PlayerInventoryType;
@@ -76,7 +74,6 @@ use quark\world\sound\EntityAttackNoDamageSound;
 use quark\world\sound\Sound;
 use quark\world\World;
 use quark\world\WorldManager;
-use function array_column;
 
 final class CustomEquipmentTest extends TestCase{
 	private EquipmentTestPlayer $attacker;
@@ -292,27 +289,6 @@ final class CustomEquipmentTest extends TestCase{
 		self::assertSame(($event->getBaseDamage() + $event->getModifier(EntityDamageEvent::MODIFIER_WEAPON_ENCHANTMENTS)) / 2, $event->getModifier(EntityDamageEvent::MODIFIER_CRITICAL));
 	}
 
-	public function testReducedBaseDamageDoesNotLetRepeatedCriticalHitsBypassCooldown() : void{
-		$first = new EntityDamageByEntityEvent($this->attacker, $this->victim, EntityDamageEvent::CAUSE_ENTITY_ATTACK, 7.0);
-		$this->listen(static function(EntityDamageByEntityEvent $event) use ($first) : void{
-			if($event === $first){
-				$event->setBaseDamage(6.9125);
-			}
-		});
-		$this->victim->attack($first);
-		self::assertSame(6.9125, $first->getBaseDamage());
-
-		$critical = new EntityDamageByEntityEvent($this->attacker, $this->victim, EntityDamageEvent::CAUSE_ENTITY_ATTACK, 7.0, [EntityDamageEvent::MODIFIER_CRITICAL => 3.5]);
-		$this->victim->attack($critical);
-		self::assertTrue($critical->isCancelled());
-
-		$stronger = new EntityDamageByEntityEvent($this->attacker, $this->victim, EntityDamageEvent::CAUSE_ENTITY_ATTACK, 9.0);
-		$this->victim->attack($stronger);
-		self::assertFalse($stronger->isCancelled());
-		self::assertSame(-7.0, $stronger->getModifier(EntityDamageEvent::MODIFIER_PREVIOUS_DAMAGE_COOLDOWN));
-		self::assertSame(2.0, $stronger->getFinalDamage());
-	}
-
 	#[TestWith([21.0, 3.0, false])]
 	#[TestWith([25.0, 1.0, true])]
 	public function testTotemOnlyTriggersForLethalDamageAfterAbsorption(float $damage, float $health, bool $consumed) : void{
@@ -342,49 +318,6 @@ final class CustomEquipmentTest extends TestCase{
 		self::assertSame($health > 0, $this->victim->isAlive());
 	}
 
-	public function testCombatTraceCapturesOutcomesAndWraps() : void{
-		self::assertFalse(CombatTrace::$enabled);
-		$this->attacker->aim(180, 0);
-		self::assertFalse($this->attacker->attackEntity($this->victim));
-		self::assertSame([], CombatTrace::entries());
-		CombatTrace::$enabled = true;
-		try{
-			self::assertFalse($this->attacker->attackEntity($this->victim));
-			$this->attacker->aim(0, 0);
-			$mode = new \ReflectionProperty(Player::class, "gamemode");
-			$mode->setValue($this->attacker, GameMode::SPECTATOR);
-			self::assertFalse($this->attacker->attackEntity($this->victim));
-			$mode->setValue($this->attacker, GameMode::SURVIVAL);
-			self::assertTrue($this->attacker->attackEntity($this->victim));
-			self::assertFalse($this->attacker->attackEntity($this->victim));
-			$this->victim->resetAttackState();
-			$this->listen(static function(EntityDamageByEntityEvent $source) : void{ $source->cancel(); });
-			self::assertFalse($this->attacker->attackEntity($this->victim));
-			$this->victim->setHealth(0);
-			self::assertFalse($this->attacker->attackEntity($this->victim));
-			$entries = CombatTrace::entries();
-			self::assertSame(["reach", "pvp", "accepted", "cooldown", "plugin", "dead"], array_column($entries, "reason"));
-			self::assertFalse($entries[0]->reach);
-			self::assertTrue($entries[2]->reach);
-			self::assertSame(1, $entries[2]->attackerId);
-			self::assertSame(2, $entries[2]->targetId);
-			self::assertTrue($entries[2]->knockback);
-			self::assertFalse($entries[3]->knockback);
-			self::assertSame(1.0, $entries[2]->finalDamage);
-			self::assertNull($entries[2]->victimFlushNs);
-			for($i = 0; $i < 4093; ++$i){
-				$this->attacker->attackEntity($this->victim);
-			}
-			$wrapped = CombatTrace::entries();
-			self::assertCount(4096, $wrapped);
-			self::assertSame($entries[3], $wrapped[0]);
-			self::assertSame("dead", $wrapped[4095]->reason);
-		}finally{
-			CombatTrace::$enabled = false;
-			CombatTrace::clear();
-		}
-	}
-
 	public function testZeroDamageHitFlushesAfterMotionAndHurt() : void{
 		$target = new \ReflectionClass(EquipmentTestPlayer::class)->newInstanceWithoutConstructor();
 		$target->initialize($this->world->getServer(), $this->world, $this->createMock(\Logger::class));
@@ -410,43 +343,6 @@ final class CustomEquipmentTest extends TestCase{
 			InputMode::MOUSE_KEYBOARD, PlayMode::NORMAL, InteractionMode::TOUCH, new Vector2(0, 0), 123, Vector3::zero(),
 			null, null, null, null, 0, 0, Vector3::zero(), new Vector2(0, 0)
 		);
-	}
-
-	public function testStrongerFollowUpTracesMovementAndActualFlushes() : void{
-		PulseZones::init();
-		$target = new \ReflectionClass(EquipmentTestPlayer::class)->newInstanceWithoutConstructor();
-		$target->initialize($this->world->getServer(), $this->world, $this->createMock(\Logger::class));
-		$this->attacker->setMainHandItem($this->sword());
-		foreach([$this->attacker, $target] as $i => $player){
-			$session = new \ReflectionClass(NetworkSession::class)->newInstanceWithoutConstructor();
-			$sender = $this->createMock(PacketSender::class);
-			$sender->expects(self::once())->method("send");
-			foreach(["sender" => $sender, "compressedQueue" => new \SplQueue(), "latencySensitiveFlushEnabled" => true, "sendBuffer" => ["feedback"]] as $key => $value){
-				(new \ReflectionProperty(NetworkSession::class, $key))->setValue($session, $value);
-			}
-			$player->connect($session, $i + 1);
-		}
-		$target->startHitCooldown();
-		$this->world->method("isInLoadedTerrain")->willReturn(true);
-		$handler = new InGamePacketHandler($target, $target->getNetworkSession(), $this->createMock(InventoryManager::class));
-		CombatTrace::$enabled = true;
-		try{
-			self::assertTrue($handler->handlePlayerAuthInput(self::input(new Vector3(0, 65.62, 2.5))));
-			(new \ReflectionMethod(Entity::class, "broadcastMovement"))->invoke($target);
-			self::assertTrue($this->attacker->attackEntity($target));
-			$hit = CombatTrace::entries()[0];
-			self::assertSame("accepted", $hit->reason);
-			self::assertSame(4.0, $hit->finalDamage);
-			self::assertFalse($hit->knockback);
-			self::assertNotNull($hit->inputAgeNs);
-			self::assertNotNull($hit->broadcastAgeNs);
-			self::assertGreaterThanOrEqual($hit->broadcastAgeNs, $hit->inputAgeNs);
-			self::assertGreaterThanOrEqual($hit->timeNs, $hit->attackerFlushNs);
-			self::assertGreaterThanOrEqual($hit->timeNs, $hit->victimFlushNs);
-		}finally{
-			CombatTrace::$enabled = false;
-			CombatTrace::clear();
-		}
 	}
 
 	public function testIdenticalAuthInputRetriesAfterRateRejection() : void{

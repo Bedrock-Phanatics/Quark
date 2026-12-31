@@ -2401,8 +2401,6 @@ class Server{
 			}
 			PulseZones::$schedulerAsync->stop($schedulerAsyncScope);
 
-			// Include input received during scheduler work in this tick's movement publication.
-			$this->network->processPendingInput();
 			$this->worldManager->tick($this->tickCounter);
 			$this->redstoneWorldManager?->tick();
 
